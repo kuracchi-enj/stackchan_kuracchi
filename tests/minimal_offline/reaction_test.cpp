@@ -20,18 +20,37 @@ void runFor(uint32_t duration, uint8_t touchResult, bool readSucceeds = true) {
   }
 }
 
-// 目の中心と口の両端の色から、実際に描かれた表情を判定する。
-bool lit(int x, int y) { return M5.Display.at(x, y) == TFT_WHITE; }
+// 塗られた色から、実際に描かれた表情を判定する。
+bool at(int x, int y, int color) { return M5.Display.at(x, y) == color; }
+bool bothEyes(int y, int color) {
+  return at(122, y, color) && at(198, y, color);
+}
+bool showsHead() {
+  return at(38, 118, kSkinColor) && at(282, 118, kSkinColor) &&
+         at(160, 40, kFurColor) && at(151, 137, kLineColor) &&
+         at(169, 137, kLineColor) && at(2, 2, TFT_BLACK);
+}
+bool mouthClosed() {
+  return at(160, 176, kLineColor) && at(160, 164, kSkinColor) &&
+         at(160, 188, kSkinColor);
+}
 bool showsIdle() {
-  return lit(90, 85) && lit(230, 85) && lit(160, 160) && !lit(160, 187);
+  return showsHead() && bothEyes(100, kLineColor) && bothEyes(110, kLineColor) &&
+         mouthClosed();
 }
 bool showsClosedEyes() {
-  return !lit(90, 85) && lit(90, 95) && !lit(230, 85) && lit(230, 95) &&
-         lit(160, 160);
+  return showsHead() && bothEyes(100, kLineColor) && bothEyes(110, kSkinColor) &&
+         mouthClosed();
 }
 bool showsSmile() {
-  return !lit(90, 95) && lit(90, 84) && !lit(230, 95) && lit(230, 84) &&
-         !lit(160, 160) && lit(160, 187);
+  return showsHead() && bothEyes(91, kLineColor) && bothEyes(100, kSkinColor) &&
+         at(160, 164, kMouthColor) && at(160, 181, kTongueColor);
+}
+bool screenIsBlank() {
+  for (const int color : M5.Display.pixels) {
+    if (color != TFT_BLACK) return false;
+  }
+  return true;
 }
 bool led(uint8_t green, uint8_t blue) {
   return hardware_stub::ledColor == std::array<uint8_t, 3>{0, green, blue};
@@ -43,7 +62,7 @@ int main() {
   setup();
   runFor(5000, 0x01);
   expect("no face is drawn when base initialization fails",
-         !showsIdle() && !showsClosedEyes() && !showsSmile());
+         screenIsBlank());
 
   hardware_stub::readSucceeds = true;
   hardware_stub::touchResult = 0x01;
