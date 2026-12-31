@@ -18,13 +18,28 @@ constexpr uint8_t kHeadTouchMask = 0x3F;  // 上部3区画の接触レベルを�
 constexpr uint32_t kBlinkIntervalMs = 500;
 constexpr uint32_t kTouchDebounceMs = 40;
 constexpr uint32_t kBaseInitTimeoutMs = 1500;
+constexpr uint32_t kReactionMs = 1000;
+constexpr uint32_t kEyesOpenMs = 4000;
+constexpr uint32_t kEyesClosedMs = 150;
+
+// 画面は320×240。顔の位置はここで調整する。
+constexpr int kLeftEyeX = 90;
+constexpr int kRightEyeX = 230;
+constexpr int kEyeY = 95;
+constexpr int kMouthX = 160;
+constexpr int kMouthY = 160;
+
+enum class Face { Idle, EyesClosed, Smile };
 
 m5::PY32IOExpander_Class base;
 Si12T headTouch(SI12T_Type_Low, SI12T_Sensitivity_Level_3);
 bool baseReady = false;
 bool ledOn = false;
-bool useGreen = false;
+bool reacting = false;
+bool eyesClosed = false;
 uint32_t lastBlinkMs = 0;
+uint32_t lastEyeChangeMs = 0;
+uint32_t reactionStartedMs = 0;
 // 起動時にすでに指が触れていても、一度離してから反応する。
 bool stableTouch = true;
 bool candidateTouch = true;
@@ -73,13 +88,64 @@ bool initializeBase() {
   return true;
 }
 
-void setLed(bool enabled) {
-  const uint8_t intensity = enabled ? kLedIntensity : 0;
+void setLed(uint8_t green, uint8_t blue) {
   for (uint8_t index = 0; index < kLedCount; ++index) {
-    base.setLedColor(index, 0, useGreen ? intensity : 0,
-                     useGreen ? 0 : intensity);
+    base.setLedColor(index, uint8_t(0), green, blue);
   }
   base.refreshLeds();
+}
+
+// 目と口の範囲だけを塗り直し、画面全体のちらつきを避ける。
+void drawFace(Face face) {
+  M5.Display.startWrite();
+  for (const int eyeX : {kLeftEyeX, kRightEyeX}) {
+    M5.Display.fillRect(eyeX - 26, kEyeY - 26, 52, 52, TFT_BLACK);
+    if (face == Face::Idle) {
+      M5.Display.fillCircle(eyeX, kEyeY, 14, TFT_WHITE);
+    } else if (face == Face::EyesClosed) {
+      M5.Display.fillRect(eyeX - 14, kEyeY - 2, 28, 4, TFT_WHITE);
+    } else {
+      // 角度は右が0度で時計回り。上半分の弧で、笑った目にする。
+      M5.Display.fillArc(eyeX, kEyeY + 8, 16, 22, 200, 340, TFT_WHITE);
+    }
+  }
+  M5.Display.fillRect(kMouthX - 46, kMouthY - 12, 92, 52, TFT_BLACK);
+  if (face == Face::Smile) {
+    M5.Display.fillArc(kMouthX, kMouthY - 10, 34, 40, 20, 160, TFT_WHITE);
+  } else {
+    M5.Display.fillRect(kMouthX - 36, kMouthY - 2, 72, 5, TFT_WHITE);
+  }
+  M5.Display.endWrite();
+}
+
+void enterIdle(uint32_t nowMs) {
+  reacting = false;
+  eyesClosed = false;
+  lastEyeChangeMs = nowMs;
+  ledOn = true;
+  lastBlinkMs = nowMs;
+  drawFace(Face::Idle);
+  setLed(0, kLedIntensity);
+}
+
+void startReaction(uint32_t nowMs) {
+  reacting = true;
+  reactionStartedMs = nowMs;
+  drawFace(Face::Smile);
+  setLed(kLedIntensity, 0);
+}
+
+void updateIdle(uint32_t nowMs) {
+  if (nowMs - lastBlinkMs >= kBlinkIntervalMs) {
+    lastBlinkMs = nowMs;
+    ledOn = !ledOn;
+    setLed(0, ledOn ? kLedIntensity : 0);
+  }
+  if (nowMs - lastEyeChangeMs >= (eyesClosed ? kEyesClosedMs : kEyesOpenMs)) {
+    lastEyeChangeMs = nowMs;
+    eyesClosed = !eyesClosed;
+    drawFace(eyesClosed ? Face::EyesClosed : Face::Idle);
+  }
 }
 
 bool headWasPressed(uint32_t nowMs) {
@@ -118,7 +184,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.2");
+  M5.Display.println(" Minimal offline v0.3");
 
   baseReady = initializeBase();
   if (!baseReady) {
@@ -130,30 +196,25 @@ void setup() {
   }
 
   headTouch.begin();
-  M5.Display.setTextColor(TFT_GREEN, TFT_BLACK);
-  M5.Display.println(" Offline ready");
-  M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
-  M5.Display.println(" Servo power: OFF cmd");
-  M5.Display.println(" Top touch: LED color");
   Serial.println("[boot] minimal_offline; servo_power_off_requested");
-  lastBlinkMs = millis();
+  M5.Display.fillScreen(TFT_BLACK);
+  enterIdle(millis());
 }
 
 void loop() {
   M5.update();
   const uint32_t nowMs = millis();
   if (baseReady) {
-    const bool colorChanged = headWasPressed(nowMs);
-    if (colorChanged) {
-      useGreen = !useGreen;
-    }
-    const bool blinkChanged = nowMs - lastBlinkMs >= kBlinkIntervalMs;
-    if (blinkChanged) {
-      lastBlinkMs = nowMs;
-      ledOn = !ledOn;
-    }
-    if (blinkChanged || (colorChanged && ledOn)) {
-      setLed(ledOn);
+    // 反応中も読み取りを続け、触れ続けた指で次の反応が始まるのを防ぐ。
+    const bool pressed = headWasPressed(nowMs);
+    if (reacting) {
+      if (nowMs - reactionStartedMs >= kReactionMs) {
+        enterIdle(nowMs);
+      }
+    } else if (pressed) {
+      startReaction(nowMs);
+    } else {
+      updateIdle(nowMs);
     }
   }
   delay(10);
