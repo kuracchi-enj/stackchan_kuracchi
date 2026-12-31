@@ -88,6 +88,7 @@ struct M5Stub {
 struct SerialStub {
   void begin(int) {}
   void println(const char*) {}
+  void printf(const char*, ...) {}
 };
 
 inline M5Stub M5;

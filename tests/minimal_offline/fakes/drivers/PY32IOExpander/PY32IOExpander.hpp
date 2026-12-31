@@ -10,6 +10,13 @@ inline bool readSucceeds = true;
 inline uint8_t gpioOutputLow = 0;
 inline bool gpioWritesApply = true;
 inline std::array<uint8_t, 3> ledColor{};
+inline bool servoPinPulledUp = false;
+
+// サーボ電源のピンはオープンドレインとみなす。命令がHIGHでも、
+// 引き上げる設定でなければ電圧は上がらない。
+inline bool servoPinHigh() {
+  return (gpioOutputLow & 1) != 0 && servoPinPulledUp;
+}
 }
 
 namespace m5 {
@@ -27,7 +34,10 @@ class PY32IOExpander_Class {
     }
     return true;
   }
-  bool setPullMode(uint8_t, gpio_pull_t) { return true; }
+  bool setPullMode(uint8_t pin, gpio_pull_t mode) {
+    if (pin == 0) hardware_stub::servoPinPulledUp = mode == pull_up;
+    return true;
+  }
   bool setDirection(uint8_t, bool) { return true; }
 
   // M5Unified 0.2.21＋BSP 1.1.1の値だけ返すAPIは、失敗もLOWになる。
@@ -38,10 +48,12 @@ class PY32IOExpander_Class {
   }
 
   bool readRegister(uint8_t reg, uint8_t* result, std::size_t length) const {
-    if (reg != 0x05 || length != 1 || !hardware_stub::readSucceeds) {
+    if ((reg != 0x05 && reg != 0x07 && reg != 0x13) || length != 1 || !hardware_stub::readSucceeds) {
       return false;
     }
-    *result = hardware_stub::gpioOutputLow;
+    *result = reg == 0x05   ? hardware_stub::gpioOutputLow
+              : reg == 0x07 ? uint8_t(hardware_stub::servoPinHigh())
+                            : uint8_t(1);
     return true;
   }
 

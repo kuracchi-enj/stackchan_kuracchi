@@ -84,7 +84,7 @@ std::vector<int> neckAngles() {
   }
   return angles;
 }
-bool servoPowered() { return (hardware_stub::gpioOutputLow & 1) != 0; }
+bool servoPowered() { return hardware_stub::servoPinHigh(); }
 
 // 首の動きを、起動からの流れに沿って調べる。
 void testNeck() {
@@ -111,6 +111,13 @@ void testNeck() {
   expect("the neck stays off when power cannot be confirmed",
          !neckReady && hardware_stub::neckInitCount == 0);
   hardware_stub::gpioWritesApply = true;
+
+  hardware_stub::servosReply = false;
+  hardware_stub::neckInitCount = 0;
+  setup();
+  expect("the neck is powered off when the servos do not reply",
+         !neckReady && !servoPowered() && hardware_stub::neckInitCount == 0);
+  hardware_stub::servosReply = true;
 
   setup();
   expect("the neck is powered at boot",

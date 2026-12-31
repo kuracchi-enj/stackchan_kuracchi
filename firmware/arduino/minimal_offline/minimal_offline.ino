@@ -1,6 +1,7 @@
 #include <M5StackChan.h>
 #include <Preferences.h>
 #include <algorithm>
+#include <drivers/FTServo_Arduino/src/SCSCL.h>
 #include <drivers/PY32IOExpander/PY32IOExpander.hpp>
 #include <drivers/Si12T/Si12T.h>
 
@@ -13,6 +14,9 @@ static_assert(PY32IOEXPANDER_STATUS_API,
 namespace {
 constexpr uint8_t kServoPowerPin = 0;
 constexpr uint8_t kGpioOutputLowRegister = 0x05;
+constexpr uint8_t kGpioInputLowRegister = 0x07;
+constexpr uint8_t kGpioDriveLowRegister = 0x13;
+constexpr uint32_t kServoReplyTimeoutMs = 1500;
 constexpr uint8_t kLedOutputPin = 13;
 constexpr uint8_t kLedCount = 12;
 constexpr uint8_t kLedIntensity = 16;
@@ -141,6 +145,41 @@ bool initializeBase() {
   return true;
 }
 
+void powerOffNeck() {
+  base.digitalWrite(kServoPowerPin, false);
+  base.setPullMode(kServoPowerPin, m5::PY32IOExpander_Class::pull_down);
+}
+
+// 2つのサーボが位置を返すまで待つ。読み取るだけで、動かす命令は送らない。
+bool waitForServos() {
+  SCSCL bus;
+  if (!bus.begin(UART_NUM_1, 1000000, 6, 7)) {
+    return false;
+  }
+  const uint32_t startedMs = millis();
+  int yaw = -1;
+  int pitch = -1;
+  bool replied = false;
+  while (!replied && millis() - startedMs < kServoReplyTimeoutMs) {
+    delay(50);
+    yaw = bus.ReadPos(1);
+    pitch = bus.ReadPos(2);
+    replied = yaw >= 0 && yaw <= 1000 && pitch >= 0 && pitch <= 1000;
+  }
+  bus.end();  // servo_init()が同じ通信路を開き直す。
+
+  // 動かないときに原因を絞るための記録。
+  uint8_t drive = 0;
+  uint8_t level = 0;
+  const bool pinRead =
+      base.readRegister(kGpioDriveLowRegister, &drive, sizeof(drive)) &&
+      base.readRegister(kGpioInputLowRegister, &level, sizeof(level));
+  Serial.printf("[neck] pin_read=%d open_drain=%d level=%d yaw=%d pitch=%d\n",
+                pinRead, (drive >> kServoPowerPin) & 1,
+                (level >> kServoPowerPin) & 1, yaw, pitch);
+  return replied;
+}
+
 // サーボ電源を入れる。首はまだ動かさない。失敗したら電源を切り、顔だけで動く。
 bool initializeNeck() {
   // 校正値がないとBSPが既定値を本体へ保存してしまうため、先に確かめる。
@@ -156,14 +195,15 @@ bool initializeNeck() {
   }
 
   uint8_t gpioOutputs = 0;
+  // 公式BSPと同じく引き上げる。引き下げたままでは電源が入らないことがある。
   if (!base.digitalWrite(kServoPowerPin, true) ||
+      !base.setPullMode(kServoPowerPin, m5::PY32IOExpander_Class::pull_up) ||
       !base.readRegister(kGpioOutputLowRegister, &gpioOutputs,
                          sizeof(gpioOutputs)) ||
-      (gpioOutputs & (1U << kServoPowerPin)) == 0) {
-    base.digitalWrite(kServoPowerPin, false);
+      (gpioOutputs & (1U << kServoPowerPin)) == 0 || !waitForServos()) {
+    powerOffNeck();
     return false;
   }
-  delay(200);  // サーボが起動するのを待つ。
   neck.servo_init();
   return true;
 }
@@ -364,7 +404,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.6");
+  M5.Display.println(" Minimal offline v0.6.1");
 
   baseReady = initializeBase();
   if (!baseReady) {
