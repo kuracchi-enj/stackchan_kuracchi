@@ -118,6 +118,8 @@ base.setPullMode(kServoPowerPin, m5::PY32IOExpander_Class::pull_up);
 - 条件がそろわないときは、首を使わずに顔だけで動くようにした
 - 「命令したこと」ではなく「相手が返事をしたこと」を確かめるようにした
 
+次回は、画面の鼻やほっぺを触ったときの反応を足します。
+
 ## 参考
 
 - [StackChanのサーボの公式資料](https://docs.m5stack.com/en/arduino/stackchan/servo)

@@ -35,6 +35,13 @@ constexpr int kRightEyeX = 198;
 constexpr int kEyeY = 100;
 constexpr int kMouthX = 160;
 constexpr int kMouthY = 158;
+constexpr int kNoseX = 160;
+constexpr int kNoseY = 137;
+constexpr int kNoseTouchRadius = 24;
+constexpr int kLeftCheekX = 98;
+constexpr int kRightCheekX = 222;
+constexpr int kCheekY = 152;
+constexpr int kCheekTouchRadius = 30;
 
 // 色はRGB565形式。
 constexpr uint16_t kFurColor = 0x7A26;     // 茶色の毛
@@ -42,6 +49,8 @@ constexpr uint16_t kSkinColor = 0xF674;    // ベージュの肌
 constexpr uint16_t kLineColor = 0x3103;    // こげ茶の目・鼻・口
 constexpr uint16_t kMouthColor = 0x9145;   // 開いた口
 constexpr uint16_t kTongueColor = 0xF3AE;  // 舌
+constexpr uint16_t kCheekColor = 0xF38F;   // 照れたほお
+constexpr uint16_t kSprayColor = 0x7E9F;   // くしゃみのしぶき
 
 // 首の上下の角度。単位は0.1度で、0が正面、プラスが上向き。
 // 公式の推奨範囲は50〜850。端で無理な力がかからないよう、さらに狭める。
@@ -50,9 +59,14 @@ constexpr int kNeckMax = 260;
 constexpr int kNeckRest = 150;
 constexpr int kNeckDown = 80;
 constexpr int kNeckUp = 240;
+constexpr int kNeckInhale = 220;
+constexpr int kNeckShy = 90;
 constexpr uint32_t kNeckReleaseMs = 2500;
 
-enum class Face { Idle, EyesClosed, Smile, Sleep, Surprise };
+enum class Face {
+  Idle, EyesClosed, Smile, Sleep, Surprise, Inhale, Sneeze, Shy
+};
+enum class ScreenTouch { None, Nose, Cheek, Elsewhere };
 
 m5::PY32IOExpander_Class base;
 Si12T headTouch(SI12T_Type_Low, SI12T_Sensitivity_Level_3);
@@ -86,6 +100,13 @@ constexpr Reaction kSmile{0, kLedIntensity, 0,
 constexpr Reaction kSurprise{kLedIntensity, kLedIntensity, 0,
                              {Face::Surprise, kNeckUp, 600}, 600,
                              {Face::Surprise, kNeckRest, 300}, 1000};
+// 息を吸って上を向き、くしゃみで一気に下を向く。
+constexpr Reaction kSneeze{kLedIntensity, kLedIntensity, kLedIntensity,
+                           {Face::Inhale, kNeckInhale, 300}, 700,
+                           {Face::Sneeze, kNeckDown, 800}, 1400};
+constexpr Reaction kShy{kLedIntensity, 2, 6,
+                        {Face::Shy, kNeckShy, 250}, 1200,
+                        {Face::Shy, kNeckRest, 250}, 1700};
 
 bool baseReady = false;
 bool ledOn = false;
@@ -249,8 +270,8 @@ void drawMonkeyHead() {
   M5.Display.fillCircle(kLeftEyeX, 96, 46, kSkinColor);
   M5.Display.fillCircle(kRightEyeX, 96, 46, kSkinColor);
   M5.Display.fillEllipse(160, 162, 84, 56, kSkinColor);
-  M5.Display.fillEllipse(151, 137, 3, 4, kLineColor);
-  M5.Display.fillEllipse(169, 137, 3, 4, kLineColor);
+  M5.Display.fillEllipse(kNoseX - 9, kNoseY, 3, 4, kLineColor);
+  M5.Display.fillEllipse(kNoseX + 9, kNoseY, 3, 4, kLineColor);
   M5.Display.endWrite();
 }
 
@@ -264,7 +285,16 @@ void drawZ(int x, int y, int size) {
   }
 }
 
-// 目と口の範囲だけを肌の色で塗り直し、画面全体のちらつきを避ける。
+// くしゃみの「><」の目。左右とも、とがった側を鼻に向ける。
+void drawSqueezedEye(int eyeX) {
+  const int inward = eyeX < kNoseX ? 1 : -1;
+  for (int i = -13; i <= 13; ++i) {
+    const int x = eyeX + inward * (12 - std::abs(i) * 24 / 13);
+    M5.Display.fillRect(x - 3, kEyeY + i - 1, 6, 3, kLineColor);
+  }
+}
+
+// 目・ほお・口の範囲だけを肌の色で塗り直し、画面全体のちらつきを避ける。
 void drawFace(Face face) {
   M5.Display.startWrite();
   for (const int eyeX : {kLeftEyeX, kRightEyeX}) {
@@ -272,7 +302,9 @@ void drawFace(Face face) {
     if (face == Face::Idle) {
       M5.Display.fillCircle(eyeX, kEyeY, 12, kLineColor);
       M5.Display.fillCircle(eyeX + 4, kEyeY - 4, 3, TFT_WHITE);
-    } else if (face == Face::EyesClosed) {
+    } else if (face == Face::Sneeze) {
+      drawSqueezedEye(eyeX);
+    } else if (face == Face::EyesClosed || face == Face::Inhale) {
       M5.Display.fillRect(eyeX - 13, kEyeY - 2, 26, 4, kLineColor);
     } else if (face == Face::Surprise) {
       M5.Display.fillCircle(eyeX, kEyeY, 18, kLineColor);
@@ -285,6 +317,12 @@ void drawFace(Face face) {
       M5.Display.fillArc(eyeX, kEyeY + 6, 13, 18, 200, 340, kLineColor);
     }
   }
+  for (const int cheekX : {kLeftCheekX, kRightCheekX}) {
+    M5.Display.fillRect(cheekX - 14, kCheekY - 9, 29, 19, kSkinColor);
+    if (face == Face::Shy) {
+      M5.Display.fillEllipse(cheekX, kCheekY, 14, 9, kCheekColor);
+    }
+  }
   M5.Display.fillRect(kMouthX - 42, kMouthY - 8, 84, 48, kSkinColor);
   if (face == Face::Smile) {
     M5.Display.fillArc(kMouthX, kMouthY, 0, 34, 0, 180, kMouthColor);
@@ -293,6 +331,17 @@ void drawFace(Face face) {
     M5.Display.fillEllipse(kMouthX, kMouthY + 16, 13, 17, kMouthColor);
   } else if (face == Face::Sleep) {
     M5.Display.fillEllipse(kMouthX, kMouthY + 14, 8, 5, kMouthColor);
+  } else if (face == Face::Inhale) {
+    M5.Display.fillEllipse(kMouthX, kMouthY + 15, 9, 9, kMouthColor);
+  } else if (face == Face::Sneeze) {
+    M5.Display.fillEllipse(kMouthX, kMouthY + 16, 23, 16, kMouthColor);
+    for (const int side : {-1, 1}) {
+      M5.Display.fillCircle(kMouthX + side * 32, kMouthY + 4, 3, kSprayColor);
+      M5.Display.fillCircle(kMouthX + side * 37, kMouthY + 18, 4, kSprayColor);
+      M5.Display.fillCircle(kMouthX + side * 30, kMouthY + 32, 3, kSprayColor);
+    }
+  } else if (face == Face::Shy) {
+    M5.Display.fillArc(kMouthX, kMouthY + 4, 12, 16, 20, 160, kLineColor);
   } else {
     M5.Display.fillArc(kMouthX, kMouthY - 22, 38, 42, 35, 145, kLineColor);
   }
@@ -345,12 +394,15 @@ void updateReaction(uint32_t nowMs) {
     moveNeck(nowMs, reaction->second.neckAngle, reaction->second.neckSpeed);
   }
   if (elapsedMs >= reaction->endMs) {
+    if (reaction->second.neckAngle != kNeckRest) {
+      moveNeck(nowMs, kNeckRest, 300);
+    }
     enterIdle(nowMs);
   }
 }
 
 void updateIdle(uint32_t nowMs) {
-  if (stableTouch) {
+  if (stableTouch || M5.Touch.getCount() > 0) {
     lastActivityMs = nowMs;  // 触れられている間は眠らない。
   } else if (nowMs - lastActivityMs >= kSleepAfterMs) {
     enterSleep(nowMs);
@@ -387,6 +439,31 @@ bool headWasPressed(uint32_t nowMs) {
   stableTouch = candidateTouch;
   return stableTouch;
 }
+
+bool isNear(int x, int y, int centerX, int centerY, int radius) {
+  const int dx = x - centerX;
+  const int dy = y - centerY;
+  return dx * dx + dy * dy <= radius * radius;
+}
+
+// 画面に触れた瞬間だけ、触れた場所を返す。触れ続けている間はNone。
+ScreenTouch readScreenTouch() {
+  if (M5.Touch.getCount() == 0) {
+    return ScreenTouch::None;
+  }
+  const auto touch = M5.Touch.getDetail();
+  if (!touch.wasPressed()) {
+    return ScreenTouch::None;
+  }
+  if (isNear(touch.x, touch.y, kNoseX, kNoseY, kNoseTouchRadius)) {
+    return ScreenTouch::Nose;
+  }
+  if (isNear(touch.x, touch.y, kLeftCheekX, kCheekY, kCheekTouchRadius) ||
+      isNear(touch.x, touch.y, kRightCheekX, kCheekY, kCheekTouchRadius)) {
+    return ScreenTouch::Cheek;
+  }
+  return ScreenTouch::Elsewhere;
+}
 }  // namespace
 
 void setup() {
@@ -404,7 +481,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.6.1");
+  M5.Display.println(" Minimal offline v0.7");
 
   baseReady = initializeBase();
   if (!baseReady) {
@@ -421,6 +498,7 @@ void setup() {
                            : "[boot] minimal_offline; neck_disabled");
   drawMonkeyHead();
   enterIdle(millis());
+  M5.update();  // 起動時から画面に触れている指には反応しない。
 }
 
 void loop() {
@@ -429,11 +507,17 @@ void loop() {
   if (baseReady) {
     // 反応中も読み取りを続け、触れ続けた指で次の反応が始まるのを防ぐ。
     const bool pressed = headWasPressed(nowMs);
+    const ScreenTouch screen = readScreenTouch();
     if (reaction != nullptr) {
       updateReaction(nowMs);
+    } else if (sleeping && (pressed || screen != ScreenTouch::None)) {
+      startReaction(nowMs, kSurprise);  // 寝ているときは、どこでも驚いて起きる。
     } else if (pressed) {
-      // 起きているときは笑い、寝ているときは驚いて起きる。
-      startReaction(nowMs, sleeping ? kSurprise : kSmile);
+      startReaction(nowMs, kSmile);
+    } else if (screen == ScreenTouch::Nose) {
+      startReaction(nowMs, kSneeze);
+    } else if (screen == ScreenTouch::Cheek) {
+      startReaction(nowMs, kShy);
     } else if (!sleeping) {
       updateIdle(nowMs);
     }
