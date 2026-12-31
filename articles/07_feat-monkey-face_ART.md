@@ -64,6 +64,8 @@ M5.Display.fillEllipse(kMouthX, kMouthY + 23, 16, 8, kTongueColor);
 - 動かない部分と動く部分を分け、描き直す範囲を小さくした
 - タッチやLEDの処理は変えずに、見た目だけを差し替えられた
 
+次回は、眠り顔と驚き顔を足します。
+
 ## 参考
 
 - [M5GFX](https://github.com/m5stack/M5GFX)

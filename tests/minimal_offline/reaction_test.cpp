@@ -52,8 +52,28 @@ bool screenIsBlank() {
   }
   return true;
 }
-bool led(uint8_t green, uint8_t blue) {
-  return hardware_stub::ledColor == std::array<uint8_t, 3>{0, green, blue};
+bool showsSnore() {
+  return at(300, 17, TFT_WHITE) && at(275, 45, TFT_WHITE);
+}
+bool snoreAreaIsClear() {
+  for (int y = 0; y < 70; ++y) {
+    for (int x = 264; x < 320; ++x) {
+      if (!at(x, y, TFT_BLACK)) return false;
+    }
+  }
+  return true;
+}
+bool showsSleep() {
+  return showsHead() && showsSnore() && bothEyes(109, kLineColor) &&
+         bothEyes(100, kSkinColor) && at(160, 172, kMouthColor) &&
+         at(160, 182, kSkinColor);
+}
+bool showsSurprise() {
+  return showsHead() && snoreAreaIsClear() && bothEyes(100, kLineColor) &&
+         bothEyes(88, TFT_WHITE) && at(160, 186, kMouthColor);
+}
+bool led(uint8_t green, uint8_t blue, uint8_t red = 0) {
+  return hardware_stub::ledColor == std::array<uint8_t, 3>{red, green, blue};
 }
 }  // namespace
 
@@ -123,5 +143,31 @@ int main() {
   while (reacting) loop();
   runFor(4300, 0x00);
   expect("eyes open again after the blink", showsIdle());
+
+  runFor(100, 0x02);
+  while (reacting) loop();
+  runFor(29900, 0x00);
+  expect("stays awake just before thirty seconds", !showsSleep() && !sleeping);
+  runFor(200, 0x00);
+  expect("falls asleep after thirty seconds without a touch",
+         showsSleep() && led(0, 3));
+  runFor(10000, 0x00);
+  expect("keeps sleeping without blinking", showsSleep() && led(0, 3));
+  runFor(60, 0x01, false);
+  expect("a read failure does not wake it", showsSleep());
+  runFor(60, 0x01);
+  expect("a touch while asleep surprises it with yellow LEDs",
+         showsSurprise() && led(16, 0, 16));
+  runFor(1000, 0x01);
+  expect("it returns to idle after the surprise",
+         showsIdle() && snoreAreaIsClear() && led(0, 16));
+  runFor(40000, 0x01);
+  expect("it does not fall asleep while being touched", !sleeping);
+  runFor(20000, 0x00);
+  runFor(60, 0x01);
+  expect("a touch while awake still smiles", showsSmile());
+  while (reacting) loop();
+  runFor(20000, 0x00);
+  expect("a touch restarts the sleep timer", !sleeping);
   return failures ? 1 : 0;
 }
