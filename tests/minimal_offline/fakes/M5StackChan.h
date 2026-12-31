@@ -13,15 +13,15 @@ inline uint32_t millis() { return hardware_stub::clockMs; }
 inline void delay(uint32_t ms) { hardware_stub::clockMs += ms; }
 
 constexpr int TFT_BLACK = 0;
-constexpr int TFT_WHITE = 1;
-constexpr int TFT_RED = 2;
-constexpr int TFT_GREEN = 3;
+constexpr int TFT_WHITE = 0xFFFF;
+constexpr int TFT_RED = 0xF800;
+constexpr int TFT_GREEN = 0x07E0;
 
 // 描いた結果をピクセルで調べられる320×240の画面。文字は描かない。
 struct DisplayStub {
   static constexpr int kWidth = 320;
   static constexpr int kHeight = 240;
-  std::array<uint8_t, kWidth * kHeight> pixels{};
+  std::array<uint16_t, kWidth * kHeight> pixels{};
 
   int at(int x, int y) const { return pixels[y * kWidth + x]; }
 
@@ -44,6 +44,12 @@ struct DisplayStub {
       return (px - x) * (px - x) + (py - y) * (py - y) <= r * r;
     });
   }
+  void fillEllipse(int x, int y, int rx, int ry, int color) {
+    fillWhere(color, [=](int px, int py) {
+      const int dx = px - x, dy = py - y;
+      return dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry;
+    });
+  }
   // M5GFXと同じく、右を0度として時計回りに数える。
   void fillArc(int x, int y, int r0, int r1, float from, float to, int color) {
     fillWhere(color, [=](int px, int py) {
@@ -59,7 +65,7 @@ struct DisplayStub {
   void fillWhere(int color, Inside inside) {
     for (int y = 0; y < kHeight; ++y) {
       for (int x = 0; x < kWidth; ++x) {
-        if (inside(x, y)) pixels[y * kWidth + x] = uint8_t(color);
+        if (inside(x, y)) pixels[y * kWidth + x] = uint16_t(color);
       }
     }
   }

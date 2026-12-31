@@ -23,11 +23,18 @@ constexpr uint32_t kEyesOpenMs = 4000;
 constexpr uint32_t kEyesClosedMs = 150;
 
 // 画面は320×240。顔の位置はここで調整する。
-constexpr int kLeftEyeX = 90;
-constexpr int kRightEyeX = 230;
-constexpr int kEyeY = 95;
+constexpr int kLeftEyeX = 122;
+constexpr int kRightEyeX = 198;
+constexpr int kEyeY = 100;
 constexpr int kMouthX = 160;
-constexpr int kMouthY = 160;
+constexpr int kMouthY = 158;
+
+// 色はRGB565形式。
+constexpr uint16_t kFurColor = 0x7A26;     // 茶色の毛
+constexpr uint16_t kSkinColor = 0xF674;    // ベージュの肌
+constexpr uint16_t kLineColor = 0x3103;    // こげ茶の目・鼻・口
+constexpr uint16_t kMouthColor = 0x9145;   // 開いた口
+constexpr uint16_t kTongueColor = 0xF3AE;  // 舌
 
 enum class Face { Idle, EyesClosed, Smile };
 
@@ -95,25 +102,48 @@ void setLed(uint8_t green, uint8_t blue) {
   base.refreshLeds();
 }
 
-// 目と口の範囲だけを塗り直し、画面全体のちらつきを避ける。
+// 表情が変わっても動かない部分。起動時に一度だけ描く。
+void drawMonkeyHead() {
+  M5.Display.startWrite();
+  M5.Display.fillScreen(TFT_BLACK);
+  for (const int earX : {38, 282}) {
+    M5.Display.fillCircle(earX, 118, 34, kFurColor);
+    M5.Display.fillCircle(earX, 118, 20, kSkinColor);
+  }
+  for (const int tuftX : {146, 160, 174}) {
+    M5.Display.fillEllipse(tuftX, 20, 7, 16, kFurColor);
+  }
+  M5.Display.fillEllipse(160, 126, 116, 106, kFurColor);
+  // 目のまわりの2つの円と口元の楕円を重ね、猿らしい顔の形にする。
+  M5.Display.fillCircle(kLeftEyeX, 96, 46, kSkinColor);
+  M5.Display.fillCircle(kRightEyeX, 96, 46, kSkinColor);
+  M5.Display.fillEllipse(160, 162, 84, 56, kSkinColor);
+  M5.Display.fillEllipse(151, 137, 3, 4, kLineColor);
+  M5.Display.fillEllipse(169, 137, 3, 4, kLineColor);
+  M5.Display.endWrite();
+}
+
+// 目と口の範囲だけを肌の色で塗り直し、画面全体のちらつきを避ける。
 void drawFace(Face face) {
   M5.Display.startWrite();
   for (const int eyeX : {kLeftEyeX, kRightEyeX}) {
-    M5.Display.fillRect(eyeX - 26, kEyeY - 26, 52, 52, TFT_BLACK);
+    M5.Display.fillRect(eyeX - 20, kEyeY - 20, 40, 40, kSkinColor);
     if (face == Face::Idle) {
-      M5.Display.fillCircle(eyeX, kEyeY, 14, TFT_WHITE);
+      M5.Display.fillCircle(eyeX, kEyeY, 12, kLineColor);
+      M5.Display.fillCircle(eyeX + 4, kEyeY - 4, 3, TFT_WHITE);
     } else if (face == Face::EyesClosed) {
-      M5.Display.fillRect(eyeX - 14, kEyeY - 2, 28, 4, TFT_WHITE);
+      M5.Display.fillRect(eyeX - 13, kEyeY - 2, 26, 4, kLineColor);
     } else {
       // 角度は右が0度で時計回り。上半分の弧で、笑った目にする。
-      M5.Display.fillArc(eyeX, kEyeY + 8, 16, 22, 200, 340, TFT_WHITE);
+      M5.Display.fillArc(eyeX, kEyeY + 6, 13, 18, 200, 340, kLineColor);
     }
   }
-  M5.Display.fillRect(kMouthX - 46, kMouthY - 12, 92, 52, TFT_BLACK);
+  M5.Display.fillRect(kMouthX - 42, kMouthY - 8, 84, 48, kSkinColor);
   if (face == Face::Smile) {
-    M5.Display.fillArc(kMouthX, kMouthY - 10, 34, 40, 20, 160, TFT_WHITE);
+    M5.Display.fillArc(kMouthX, kMouthY, 0, 34, 0, 180, kMouthColor);
+    M5.Display.fillEllipse(kMouthX, kMouthY + 23, 16, 8, kTongueColor);
   } else {
-    M5.Display.fillRect(kMouthX - 36, kMouthY - 2, 72, 5, TFT_WHITE);
+    M5.Display.fillArc(kMouthX, kMouthY - 22, 38, 42, 35, 145, kLineColor);
   }
   M5.Display.endWrite();
 }
@@ -184,7 +214,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.3");
+  M5.Display.println(" Minimal offline v0.4");
 
   baseReady = initializeBase();
   if (!baseReady) {
@@ -197,7 +227,7 @@ void setup() {
 
   headTouch.begin();
   Serial.println("[boot] minimal_offline; servo_power_off_requested");
-  M5.Display.fillScreen(TFT_BLACK);
+  drawMonkeyHead();
   enterIdle(millis());
 }
 
