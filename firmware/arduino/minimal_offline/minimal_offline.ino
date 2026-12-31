@@ -4,10 +4,11 @@
 #include <drivers/FTServo_Arduino/src/SCSCL.h>
 #include <drivers/PY32IOExpander/PY32IOExpander.hpp>
 #include <drivers/Si12T/Si12T.h>
+#include "reaction_sounds.h"
 
 // 対象はM5Stack製StackChan完成品。実機の型番確認後に書き込む。
 // M5StackChan.begin()は使わない機能も起動するため、必要な初期化だけを行う。
-// Wi-Fi、BLE、マイク、カメラ、音声再生は起動しない。
+// Wi-Fi、BLE、マイク、カメラは起動しない。
 static_assert(PY32IOEXPANDER_STATUS_API,
               "Use M5StackChan 1.1.1 and M5Unified 0.2.21 or newer.");
 
@@ -63,9 +64,12 @@ constexpr int kNeckInhale = 220;
 constexpr int kNeckShy = 90;
 constexpr uint32_t kNeckReleaseMs = 2500;
 
+constexpr uint8_t kSpeakerVolume = 64;  // 0〜255。大きすぎるときはここを下げる。
+
 enum class Face {
   Idle, EyesClosed, Smile, Sleep, Surprise, Inhale, Sneeze, Shy
 };
+enum class Voice { None, Inhale, Sneeze, Shy };
 enum class ScreenTouch { None, Nose, Cheek, Elsewhere };
 
 m5::PY32IOExpander_Class base;
@@ -86,6 +90,7 @@ struct ReactionStep {
   Face face;
   int neckAngle;
   int neckSpeed;
+  Voice voice = Voice::None;
 };
 struct Reaction {
   uint8_t red, green, blue;
@@ -102,11 +107,17 @@ constexpr Reaction kSurprise{kLedIntensity, kLedIntensity, 0,
                              {Face::Surprise, kNeckRest, 300}, 1000};
 // 息を吸って上を向き、くしゃみで一気に下を向く。
 constexpr Reaction kSneeze{kLedIntensity, kLedIntensity, kLedIntensity,
-                           {Face::Inhale, kNeckInhale, 300}, 700,
-                           {Face::Sneeze, kNeckDown, 800}, 1400};
+                           {Face::Inhale, kNeckInhale, 300, Voice::Inhale}, 700,
+                           {Face::Sneeze, kNeckDown, 800, Voice::Sneeze}, 1400};
 constexpr Reaction kShy{kLedIntensity, 2, 6,
-                        {Face::Shy, kNeckShy, 250}, 1200,
+                        {Face::Shy, kNeckShy, 250, Voice::Shy}, 1200,
                         {Face::Shy, kNeckRest, 250}, 1700};
+
+// 再生中も読まれるため、消えない場所に置く。
+Sound inhaleSound;
+Sound sneezeSound;
+Sound shySound;
+bool speakerReady = false;
 
 bool baseReady = false;
 bool ledOn = false;
@@ -247,6 +258,29 @@ void releaseNeck(uint32_t nowMs) {
   }
 }
 
+// スピーカーを使えなくても、顔・首・LEDはそのまま動かす。
+bool initializeSpeaker() {
+  renderSound(kInhaleParts, inhaleSound);
+  renderSound(kSneezeParts, sneezeSound);
+  renderSound(kShyParts, shySound);
+  if (!M5.Speaker.isEnabled() || !M5.Speaker.begin()) {
+    return false;
+  }
+  M5.Speaker.setVolume(kSpeakerVolume);
+  return true;
+}
+
+// 再生の終わりは待たない。前の音が残っていれば止めて差し替える。
+void playVoice(Voice voice) {
+  if (!speakerReady || voice == Voice::None) {
+    return;
+  }
+  const Sound& sound = voice == Voice::Inhale   ? inhaleSound
+                       : voice == Voice::Sneeze ? sneezeSound
+                                                : shySound;
+  M5.Speaker.playRaw(sound.samples, sound.length, kSoundRate, false, 1, 0, true);
+}
+
 void setLed(uint8_t red, uint8_t green, uint8_t blue) {
   for (uint8_t index = 0; index < kLedCount; ++index) {
     base.setLedColor(index, red, green, blue);
@@ -382,6 +416,7 @@ void startReaction(uint32_t nowMs, const Reaction& next) {
   drawFace(next.first.face);
   setLed(next.red, next.green, next.blue);
   moveNeck(nowMs, next.first.neckAngle, next.first.neckSpeed);
+  playVoice(next.first.voice);
 }
 
 void updateReaction(uint32_t nowMs) {
@@ -392,6 +427,7 @@ void updateReaction(uint32_t nowMs) {
       drawFace(reaction->second.face);
     }
     moveNeck(nowMs, reaction->second.neckAngle, reaction->second.neckSpeed);
+    playVoice(reaction->second.voice);
   }
   if (elapsedMs >= reaction->endMs) {
     if (reaction->second.neckAngle != kNeckRest) {
@@ -469,7 +505,7 @@ ScreenTouch readScreenTouch() {
 void setup() {
   auto config = M5.config();
   config.internal_mic = false;
-  config.internal_spk = false;
+  config.internal_spk = true;
   config.internal_imu = false;
   config.internal_rtc = false;
   M5.begin(config);
@@ -481,7 +517,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.7");
+  M5.Display.println(" Minimal offline v0.8");
 
   baseReady = initializeBase();
   if (!baseReady) {
@@ -496,6 +532,9 @@ void setup() {
   neckReady = initializeNeck();
   Serial.println(neckReady ? "[boot] minimal_offline; neck_ready"
                            : "[boot] minimal_offline; neck_disabled");
+  speakerReady = initializeSpeaker();
+  Serial.println(speakerReady ? "[boot] speaker_ready"
+                              : "[boot] speaker_disabled");
   drawMonkeyHead();
   enterIdle(millis());
   M5.update();  // 起動時から画面に触れている指には反応しない。

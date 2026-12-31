@@ -253,6 +253,72 @@ void testScreenTouch() {
   }
 }
 
+bool played(std::vector<const Sound*> wanted) {
+  const auto& sounds = hardware_stub::playedSounds;
+  if (sounds.size() != wanted.size()) return false;
+  for (std::size_t i = 0; i < wanted.size(); ++i) {
+    if (sounds[i].samples != wanted[i]->samples ||
+        sounds[i].length != wanted[i]->length) return false;
+  }
+  return true;
+}
+// 無音・音割れ・始まりと終わりの「プツッ」がなく、制限時間に収まるか。
+bool isClean(const Sound& sound, uint32_t maxMs) {
+  int peak = 0;
+  for (std::size_t i = 0; i < sound.length; ++i) {
+    peak = std::max(peak, std::abs(int(sound.samples[i])));
+  }
+  return sound.length > 0 && sound.length <= maxMs * kSoundRate / 1000 &&
+         peak > 15000 && peak <= 20000 && std::abs(sound.samples[0]) < 200 &&
+         std::abs(sound.samples[sound.length - 1]) < 200;
+}
+
+// くしゃみと照れの声が、決めた場面だけで鳴るかを調べる。
+void testSounds() {
+  auto& sounds = hardware_stub::playedSounds;
+  sleeping = false;
+  sounds.clear();
+  setup();
+  expect("the inhale sound is clean and fits its step",
+         isClean(inhaleSound, kSneeze.secondMs));
+  expect("the sneeze sound is clean and fits its step",
+         isClean(sneezeSound, kSneeze.endMs - kSneeze.secondMs));
+  expect("the shy sound is clean and fits its step",
+         isClean(shySound, kShy.secondMs));
+  runFor(200, 0x00);
+  runFor(1200, 0x01);
+  runFor(31000, 0x00);
+  const bool slept = showsSleep();
+  runFor(1200, 0x01);
+  expect("booting, smiling, sleeping and surprise are silent",
+         slept && sounds.empty());
+  runFor(200, 0x00);
+
+  touchScreen(100, 160, 137);
+  expect("the nose plays the inhale first", played({&inhaleSound}));
+  runFor(1500, 0x00);
+  expect("the sneeze sound follows once", played({&inhaleSound, &sneezeSound}));
+  expect("the sneeze sound starts with the sneeze face",
+         sounds.size() == 2 && sounds[1].atMs - sounds[0].atMs >= 700 &&
+             sounds[1].atMs - sounds[0].atMs <= 720);
+  for (const int cheekX : {98, 222}) {
+    sounds.clear();
+    touchScreen(100, cheekX, 152);
+    runFor(2000, 0x00);
+    expect("a cheek plays the shy sound once", played({&shySound}));
+  }
+
+  hardware_stub::speakerStarts = false;
+  sounds.clear();
+  setup();
+  runFor(200, 0x00);
+  touchScreen(100, 98, 152);
+  expect("without a speaker it is silent but still shy",
+         sounds.empty() && showsShy());
+  while (reaction != nullptr) loop();
+  hardware_stub::speakerStarts = true;
+}
+
 int main() {
   hardware_stub::readSucceeds = false;
   setup();
@@ -348,5 +414,6 @@ int main() {
 
   testNeck();
   testScreenTouch();
+  testSounds();
   return failures ? 1 : 0;
 }

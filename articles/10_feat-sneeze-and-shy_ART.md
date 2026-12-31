@@ -77,6 +77,8 @@ constexpr Reaction kSneeze{kLedIntensity, kLedIntensity, kLedIntensity,
 - 判定する範囲は、絵より広くして押しやすくした
 - 反応の表と新しい表情を足すだけで、首とLEDの動きもまとめて追加できた
 
+次回は、くしゃみと照れに声を付けます。
+
 ## 参考
 
 - [M5Unified](https://github.com/m5stack/M5Unified)
