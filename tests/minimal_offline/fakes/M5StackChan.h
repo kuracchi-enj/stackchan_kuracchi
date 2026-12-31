@@ -148,7 +148,8 @@ struct NeckCommand {
   uint32_t atMs;
   int angle;
 };
-inline std::vector<NeckCommand> neckCommands;
+inline std::vector<NeckCommand> neckCommands;  // 上下
+inline std::vector<NeckCommand> neckTurns;     // 左右
 inline int neckInitCount = 0;
 inline int neckReleaseCount = 0;
 }
@@ -156,6 +157,9 @@ inline int neckReleaseCount = 0;
 struct MotionStub {
   void movePitch(int angle, int) {
     hardware_stub::neckCommands.push_back({millis(), angle});
+  }
+  void moveYaw(int angle, int) {
+    hardware_stub::neckTurns.push_back({millis(), angle});
   }
   void setTorqueEnabled(bool enabled) {
     if (!enabled) ++hardware_stub::neckReleaseCount;

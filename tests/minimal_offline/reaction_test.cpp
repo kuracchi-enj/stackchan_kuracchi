@@ -84,11 +84,19 @@ std::vector<int> neckAngles() {
   }
   return angles;
 }
+std::vector<int> neckTurns() {
+  std::vector<int> angles;
+  for (const auto& command : hardware_stub::neckTurns) {
+    angles.push_back(command.angle);
+  }
+  return angles;
+}
 bool servoPowered() { return hardware_stub::servoPinHigh(); }
 
 // 首の動きを、起動からの流れに沿って調べる。
 void testNeck() {
   hardware_stub::neckCommands.clear();
+  hardware_stub::neckTurns.clear();
   hardware_stub::neckInitCount = 0;
   hardware_stub::neckReleaseCount = 0;
   hardware_stub::touchResult = 0;
@@ -124,7 +132,7 @@ void testNeck() {
          servoPowered() && hardware_stub::neckInitCount == 1);
   runFor(35000, 0x00);
   expect("booting and falling asleep untouched does not move the neck",
-         showsSleep() && neckAngles().empty());
+         showsSleep() && neckAngles().empty() && neckTurns().empty());
 
   runFor(1200, 0x01);
   expect("the surprise looks up and returns",
@@ -228,7 +236,7 @@ void testScreenTouch() {
          reaction == nullptr && neckAngles() == std::vector<int>{220, 80, 150});
   runFor(100, 0x00);
   hardware_stub::neckCommands.clear();
-  for (const auto& spot : {std::array<int, 2>{160, 40}, {122, 100}, {160, 190}, {5, 5}}) {
+  for (const auto& spot : {std::array<int, 2>{160, 40}, {160, 60}, {160, 190}, {5, 5}}) {
     touchScreen(100, spot[0], spot[1]);
     runFor(100, 0x00);
   }
@@ -273,26 +281,103 @@ bool isClean(const Sound& sound, uint32_t maxMs) {
          std::abs(sound.samples[sound.length - 1]) < 200;
 }
 
-// くしゃみと照れの声が、決めた場面だけで鳴るかを調べる。
+bool showsRefuse() {
+  return showsHead() && at(133, 100, kLineColor) && at(187, 100, kLineColor) &&
+         bothEyes(100, kSkinColor) && at(160, 173, kLineColor) &&
+         at(160, 186, kSkinColor) && cheeksAreClear();
+}
+
+// 左右の動きを調べる。待機中の見回しと、目をつつかれたときの首振り。
+void testNeckTurns() {
+  auto& turns = hardware_stub::neckTurns;
+  hardware_stub::touchResult = 0;
+  sleeping = false;
+  setup();
+  runFor(200, 0x00);
+  turns.clear();
+  runFor(100, 0x01);
+  expect("a reaction faces the front", neckTurns() == std::vector<int>{0});
+  while (reaction != nullptr) loop();
+  turns.clear();
+  hardware_stub::neckCommands.clear();
+  hardware_stub::neckReleaseCount = 0;
+  const uint32_t idleAt = millis();
+  runFor(6900, 0x00);
+  expect("it does not look around right after a reaction", turns.empty());
+  runFor(8000, 0x00);
+  expect("it looks to both sides and back while idle",
+         neckTurns() == std::vector<int>{150, -150, 0} &&
+             neckAngles().empty() && turns[0].atMs - idleAt >= 6980 &&
+             turns[0].atMs - idleAt <= 7030);
+  expect("the neck is released after looking around",
+         hardware_stub::neckReleaseCount == 2 && !neckHolding);
+  runFor(16000, 0x00);
+  expect("it looks around twice, then sleeps facing the front",
+         showsSleep() &&
+             neckTurns() == std::vector<int>{150, -150, 0, -150, 150, 0, 0});
+  turns.clear();
+  runFor(20000, 0x00);
+  expect("it does not look around while asleep", turns.empty());
+  runFor(1200, 0x01);
+  runFor(7500, 0x00);
+  turns.clear();
+  runFor(100, 0x01);
+  expect("a touch while looking around faces the front again",
+         showsSmile() && neckTurns() == std::vector<int>{0});
+  while (reaction != nullptr) loop();
+  runFor(100, 0x00);
+
+  for (const int eyeX : {122, 198}) {
+    turns.clear();
+    hardware_stub::playedSounds.clear();
+    touchScreen(100, eyeX, 100);
+    const bool refused = showsRefuse() && led(4, 0, 16);
+    runFor(1500, 0x00);
+    expect("poking an eye shakes the head once",
+           refused && showsIdle() &&
+               neckTurns() == std::vector<int>{120, -120, 120, 0} &&
+               hardware_stub::playedSounds.empty());
+  }
+  turns.clear();
+  turnNeck(millis(), -2000, 100);
+  turnNeck(millis(), 2000, 100);
+  expect("turns are limited to the safe range",
+         neckTurns() == std::vector<int>{-200, 200});
+  neckReady = false;
+  turns.clear();
+  turnNeck(millis(), 100, 100);
+  expect("a disabled neck does not turn", turns.empty());
+  neckReady = true;
+}
+
+// 声が、決めた場面だけで鳴るかを調べる。
 void testSounds() {
   auto& sounds = hardware_stub::playedSounds;
   sleeping = false;
   sounds.clear();
   setup();
   expect("the inhale sound is clean and fits its step",
-         isClean(inhaleSound, kSneeze.secondMs));
+         isClean(inhaleSound, kSneeze.steps[1].atMs));
   expect("the sneeze sound is clean and fits its step",
-         isClean(sneezeSound, kSneeze.endMs - kSneeze.secondMs));
+         isClean(sneezeSound, kSneeze.endMs - kSneeze.steps[1].atMs));
   expect("the shy sound is clean and fits its step",
-         isClean(shySound, kShy.secondMs));
+         isClean(shySound, kShy.steps[1].atMs));
+  expect("the laugh is clean and fits its reaction",
+         isClean(laughSound, kSmile.endMs));
+  expect("the surprised voice is clean and fits its reaction",
+         isClean(surpriseSound, kSurprise.endMs));
   runFor(200, 0x00);
+  expect("booting is silent", sounds.empty());
   runFor(1200, 0x01);
+  expect("the head plays the laugh once", played({&laughSound}));
+  sounds.clear();
   runFor(31000, 0x00);
-  const bool slept = showsSleep();
+  expect("looking around and falling asleep are silent",
+         showsSleep() && sounds.empty());
   runFor(1200, 0x01);
-  expect("booting, smiling, sleeping and surprise are silent",
-         slept && sounds.empty());
+  expect("waking up plays the surprised voice once", played({&surpriseSound}));
   runFor(200, 0x00);
+  sounds.clear();
 
   touchScreen(100, 160, 137);
   expect("the nose plays the inhale first", played({&inhaleSound}));
@@ -415,5 +500,6 @@ int main() {
   testNeck();
   testScreenTouch();
   testSounds();
+  testNeckTurns();
   return failures ? 1 : 0;
 }

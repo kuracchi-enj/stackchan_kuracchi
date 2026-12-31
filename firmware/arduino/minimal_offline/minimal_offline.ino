@@ -43,6 +43,7 @@ constexpr int kLeftCheekX = 98;
 constexpr int kRightCheekX = 222;
 constexpr int kCheekY = 152;
 constexpr int kCheekTouchRadius = 30;
+constexpr int kEyeTouchRadius = 26;
 
 // 色はRGB565形式。
 constexpr uint16_t kFurColor = 0x7A26;     // 茶色の毛
@@ -63,14 +64,18 @@ constexpr int kNeckUp = 240;
 constexpr int kNeckInhale = 220;
 constexpr int kNeckShy = 90;
 constexpr uint32_t kNeckReleaseMs = 2500;
+// 左右の角度。0が正面。首は±128°まで回せるが、小さな動きだけを使う。
+constexpr int kNeckTurnMax = 200;
+constexpr int kNeckGlance = 150;
+constexpr int kNeckShake = 120;
 
 constexpr uint8_t kSpeakerVolume = 64;  // 0〜255。大きすぎるときはここを下げる。
 
 enum class Face {
-  Idle, EyesClosed, Smile, Sleep, Surprise, Inhale, Sneeze, Shy
+  Idle, EyesClosed, Smile, Sleep, Surprise, Inhale, Sneeze, Shy, Refuse
 };
-enum class Voice { None, Inhale, Sneeze, Shy };
-enum class ScreenTouch { None, Nose, Cheek, Elsewhere };
+enum class Voice { None, Inhale, Sneeze, Shy, Laugh, Surprise };
+enum class ScreenTouch { None, Nose, Cheek, Eye, Elsewhere };
 
 m5::PY32IOExpander_Class base;
 Si12T headTouch(SI12T_Type_Low, SI12T_Sensitivity_Level_3);
@@ -85,50 +90,71 @@ bool neckMoved = false;
 bool neckHolding = false;
 uint32_t neckCommandMs = 0;
 
-// 反応は2段階で進む。secondMsで2段階目、endMsで待機に戻る。
+// 反応は最大4段階で進む。atMsは反応の始まりからの時刻。endMsで待機に戻る。
 struct ReactionStep {
+  uint32_t atMs;
   Face face;
   int neckAngle;
   int neckSpeed;
   Voice voice = Voice::None;
+  int neckTurn = 0;  // 左右の角度。0が正面。
 };
 struct Reaction {
   uint8_t red, green, blue;
-  ReactionStep first;
-  uint32_t secondMs;
-  ReactionStep second;
   uint32_t endMs;
+  uint8_t stepCount;
+  ReactionStep steps[4];
 };
-constexpr Reaction kSmile{0, kLedIntensity, 0,
-                          {Face::Smile, kNeckDown, 500}, 350,
-                          {Face::Smile, kNeckRest, 400}, 1000};
-constexpr Reaction kSurprise{kLedIntensity, kLedIntensity, 0,
-                             {Face::Surprise, kNeckUp, 600}, 600,
-                             {Face::Surprise, kNeckRest, 300}, 1000};
+constexpr Reaction kSmile{0, kLedIntensity, 0, 1000, 2, {
+    {0, Face::Smile, kNeckDown, 500, Voice::Laugh},
+    {350, Face::Smile, kNeckRest, 400}}};
+constexpr Reaction kSurprise{kLedIntensity, kLedIntensity, 0, 1000, 2, {
+    {0, Face::Surprise, kNeckUp, 600, Voice::Surprise},
+    {600, Face::Surprise, kNeckRest, 300}}};
 // 息を吸って上を向き、くしゃみで一気に下を向く。
-constexpr Reaction kSneeze{kLedIntensity, kLedIntensity, kLedIntensity,
-                           {Face::Inhale, kNeckInhale, 300, Voice::Inhale}, 700,
-                           {Face::Sneeze, kNeckDown, 800, Voice::Sneeze}, 1400};
-constexpr Reaction kShy{kLedIntensity, 2, 6,
-                        {Face::Shy, kNeckShy, 250, Voice::Shy}, 1200,
-                        {Face::Shy, kNeckRest, 250}, 1700};
+constexpr Reaction kSneeze{kLedIntensity, kLedIntensity, kLedIntensity, 1400, 2, {
+    {0, Face::Inhale, kNeckInhale, 300, Voice::Inhale},
+    {700, Face::Sneeze, kNeckDown, 800, Voice::Sneeze}}};
+constexpr Reaction kShy{kLedIntensity, 2, 6, 1700, 2, {
+    {0, Face::Shy, kNeckShy, 250, Voice::Shy},
+    {1200, Face::Shy, kNeckRest, 250}}};
+// 目をつつかれると、首を左右に振っていやがる。
+constexpr Reaction kRefuse{kLedIntensity, 4, 0, 1300, 4, {
+    {0, Face::Refuse, kNeckRest, 600, Voice::None, kNeckShake},
+    {300, Face::Refuse, kNeckRest, 600, Voice::None, -kNeckShake},
+    {600, Face::Refuse, kNeckRest, 600, Voice::None, kNeckShake},
+    {900, Face::Refuse, kNeckRest, 500}}};
+
+// 待機中に左右を見回す時刻と角度。待機に戻るたびに最初から数える。
+struct Glance {
+  uint32_t atMs;
+  int neckTurn;
+};
+constexpr Glance kGlances[] = {{7000, kNeckGlance},   {8300, -kNeckGlance},
+                               {9800, 0},             {19000, -kNeckGlance},
+                               {20300, kNeckGlance},  {21800, 0}};
+constexpr size_t kGlanceCount = sizeof(kGlances) / sizeof(kGlances[0]);
 
 // 再生中も読まれるため、消えない場所に置く。
 Sound inhaleSound;
 Sound sneezeSound;
 Sound shySound;
+Sound laughSound;
+Sound surpriseSound;
 bool speakerReady = false;
 
 bool baseReady = false;
 bool ledOn = false;
 const Reaction* reaction = nullptr;  // 待機中はnullptr。
-bool secondStepDone = false;
+uint8_t nextStep = 0;
+size_t nextGlance = 0;
 bool sleeping = false;
 bool eyesClosed = false;
 uint32_t lastBlinkMs = 0;
 uint32_t lastEyeChangeMs = 0;
 uint32_t reactionStartedMs = 0;
 uint32_t lastActivityMs = 0;
+uint32_t idleStartedMs = 0;
 // 起動時にすでに指が触れていても、一度離してから反応する。
 bool stableTouch = true;
 bool candidateTouch = true;
@@ -250,6 +276,16 @@ void moveNeck(uint32_t nowMs, int angle, int speed) {
   neckCommandMs = nowMs;
 }
 
+void turnNeck(uint32_t nowMs, int angle, int speed) {
+  if (!neckReady) {
+    return;
+  }
+  neck.Motion.moveYaw(std::min(std::max(angle, -kNeckTurnMax), kNeckTurnMax), speed);
+  neckMoved = true;
+  neckHolding = true;
+  neckCommandMs = nowMs;
+}
+
 // 引っ掛かって目標に届かないときも力をかけ続けないよう、時間で脱力する。
 void releaseNeck(uint32_t nowMs) {
   if (neckHolding && nowMs - neckCommandMs >= kNeckReleaseMs) {
@@ -263,6 +299,8 @@ bool initializeSpeaker() {
   renderSound(kInhaleParts, inhaleSound);
   renderSound(kSneezeParts, sneezeSound);
   renderSound(kShyParts, shySound);
+  renderSound(kLaughParts, laughSound);
+  renderSound(kSurpriseParts, surpriseSound);
   if (!M5.Speaker.isEnabled() || !M5.Speaker.begin()) {
     return false;
   }
@@ -277,7 +315,9 @@ void playVoice(Voice voice) {
   }
   const Sound& sound = voice == Voice::Inhale   ? inhaleSound
                        : voice == Voice::Sneeze ? sneezeSound
-                                                : shySound;
+                       : voice == Voice::Shy    ? shySound
+                       : voice == Voice::Laugh  ? laughSound
+                                                : surpriseSound;
   M5.Speaker.playRaw(sound.samples, sound.length, kSoundRate, false, 1, 0, true);
 }
 
@@ -336,7 +376,7 @@ void drawFace(Face face) {
     if (face == Face::Idle) {
       M5.Display.fillCircle(eyeX, kEyeY, 12, kLineColor);
       M5.Display.fillCircle(eyeX + 4, kEyeY - 4, 3, TFT_WHITE);
-    } else if (face == Face::Sneeze) {
+    } else if (face == Face::Sneeze || face == Face::Refuse) {
       drawSqueezedEye(eyeX);
     } else if (face == Face::EyesClosed || face == Face::Inhale) {
       M5.Display.fillRect(eyeX - 13, kEyeY - 2, 26, 4, kLineColor);
@@ -374,6 +414,8 @@ void drawFace(Face face) {
       M5.Display.fillCircle(kMouthX + side * 37, kMouthY + 18, 4, kSprayColor);
       M5.Display.fillCircle(kMouthX + side * 30, kMouthY + 32, 3, kSprayColor);
     }
+  } else if (face == Face::Refuse) {
+    M5.Display.fillRect(kMouthX - 16, kMouthY + 14, 32, 4, kLineColor);
   } else if (face == Face::Shy) {
     M5.Display.fillArc(kMouthX, kMouthY + 4, 12, 16, 20, 160, kLineColor);
   } else {
@@ -387,6 +429,8 @@ void enterIdle(uint32_t nowMs) {
   eyesClosed = false;
   lastEyeChangeMs = nowMs;
   lastActivityMs = nowMs;
+  idleStartedMs = nowMs;
+  nextGlance = 0;
   ledOn = true;
   lastBlinkMs = nowMs;
   drawFace(Face::Idle);
@@ -402,7 +446,20 @@ void enterSleep(uint32_t nowMs) {
   // 起動後に一度も触られていなければ、首を動かさない。
   if (neckMoved) {
     moveNeck(nowMs, kNeckDown, 150);
+    turnNeck(nowMs, 0, 150);
   }
+}
+
+// 予定の時刻になった段階を1つ進める。
+void runNextStep(uint32_t nowMs) {
+  const ReactionStep& step = reaction->steps[nextStep];
+  if (nextStep == 0 || step.face != reaction->steps[nextStep - 1].face) {
+    drawFace(step.face);
+  }
+  moveNeck(nowMs, step.neckAngle, step.neckSpeed);
+  turnNeck(nowMs, step.neckTurn, step.neckSpeed);
+  playVoice(step.voice);
+  ++nextStep;
 }
 
 void startReaction(uint32_t nowMs, const Reaction& next) {
@@ -411,26 +468,20 @@ void startReaction(uint32_t nowMs, const Reaction& next) {
     M5.Display.fillRect(266, 14, 46, 46, TFT_BLACK);  // 「Z」を消す
   }
   reaction = &next;
-  secondStepDone = false;
+  nextStep = 0;
   reactionStartedMs = nowMs;
-  drawFace(next.first.face);
   setLed(next.red, next.green, next.blue);
-  moveNeck(nowMs, next.first.neckAngle, next.first.neckSpeed);
-  playVoice(next.first.voice);
+  runNextStep(nowMs);
 }
 
 void updateReaction(uint32_t nowMs) {
   const uint32_t elapsedMs = nowMs - reactionStartedMs;
-  if (!secondStepDone && elapsedMs >= reaction->secondMs) {
-    secondStepDone = true;
-    if (reaction->second.face != reaction->first.face) {
-      drawFace(reaction->second.face);
-    }
-    moveNeck(nowMs, reaction->second.neckAngle, reaction->second.neckSpeed);
-    playVoice(reaction->second.voice);
+  if (nextStep < reaction->stepCount &&
+      elapsedMs >= reaction->steps[nextStep].atMs) {
+    runNextStep(nowMs);
   }
   if (elapsedMs >= reaction->endMs) {
-    if (reaction->second.neckAngle != kNeckRest) {
+    if (reaction->steps[reaction->stepCount - 1].neckAngle != kNeckRest) {
       moveNeck(nowMs, kNeckRest, 300);
     }
     enterIdle(nowMs);
@@ -443,6 +494,12 @@ void updateIdle(uint32_t nowMs) {
   } else if (nowMs - lastActivityMs >= kSleepAfterMs) {
     enterSleep(nowMs);
     return;
+  }
+  // 起動後に一度も触られていなければ、首を動かさない。
+  if (neckMoved && nextGlance < kGlanceCount &&
+      nowMs - idleStartedMs >= kGlances[nextGlance].atMs) {
+    turnNeck(nowMs, kGlances[nextGlance].neckTurn, 250);
+    ++nextGlance;
   }
   if (nowMs - lastBlinkMs >= kBlinkIntervalMs) {
     lastBlinkMs = nowMs;
@@ -498,6 +555,10 @@ ScreenTouch readScreenTouch() {
       isNear(touch.x, touch.y, kRightCheekX, kCheekY, kCheekTouchRadius)) {
     return ScreenTouch::Cheek;
   }
+  if (isNear(touch.x, touch.y, kLeftEyeX, kEyeY, kEyeTouchRadius) ||
+      isNear(touch.x, touch.y, kRightEyeX, kEyeY, kEyeTouchRadius)) {
+    return ScreenTouch::Eye;
+  }
   return ScreenTouch::Elsewhere;
 }
 }  // namespace
@@ -517,7 +578,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.8");
+  M5.Display.println(" Minimal offline v0.9");
 
   baseReady = initializeBase();
   if (!baseReady) {
@@ -557,6 +618,8 @@ void loop() {
       startReaction(nowMs, kSneeze);
     } else if (screen == ScreenTouch::Cheek) {
       startReaction(nowMs, kShy);
+    } else if (screen == ScreenTouch::Eye) {
+      startReaction(nowMs, kRefuse);
     } else if (!sleeping) {
       updateIdle(nowMs);
     }

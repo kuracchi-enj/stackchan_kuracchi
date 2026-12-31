@@ -78,6 +78,8 @@ M5.Speaker.playRaw(sound.samples, sound.length, kSoundRate, false, 1, 0, true);
 - 反応の表に「どの声を鳴らすか」を足し、顔や首とタイミングをそろえた
 - 音を作る部分を分けたので、書き込む前にMacで確かめられた
 
+次回は、首の左右の動きと、笑い声・驚き声を足します。
+
 ## 参考
 
 - [M5Unified](https://github.com/m5stack/M5Unified)
