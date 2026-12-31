@@ -14,6 +14,7 @@ constexpr uint8_t kGpioOutputLowRegister = 0x05;
 constexpr uint8_t kLedOutputPin = 13;
 constexpr uint8_t kLedCount = 12;
 constexpr uint8_t kLedIntensity = 16;
+constexpr uint8_t kSleepLedIntensity = 3;
 constexpr uint8_t kHeadTouchMask = 0x3F;  // 上部3区画の接触レベルを表す下位6ビット。
 constexpr uint32_t kBlinkIntervalMs = 500;
 constexpr uint32_t kTouchDebounceMs = 40;
@@ -21,6 +22,7 @@ constexpr uint32_t kBaseInitTimeoutMs = 1500;
 constexpr uint32_t kReactionMs = 1000;
 constexpr uint32_t kEyesOpenMs = 4000;
 constexpr uint32_t kEyesClosedMs = 150;
+constexpr uint32_t kSleepAfterMs = 30000;
 
 // 画面は320×240。顔の位置はここで調整する。
 constexpr int kLeftEyeX = 122;
@@ -36,17 +38,19 @@ constexpr uint16_t kLineColor = 0x3103;    // こげ茶の目・鼻・口
 constexpr uint16_t kMouthColor = 0x9145;   // 開いた口
 constexpr uint16_t kTongueColor = 0xF3AE;  // 舌
 
-enum class Face { Idle, EyesClosed, Smile };
+enum class Face { Idle, EyesClosed, Smile, Sleep, Surprise };
 
 m5::PY32IOExpander_Class base;
 Si12T headTouch(SI12T_Type_Low, SI12T_Sensitivity_Level_3);
 bool baseReady = false;
 bool ledOn = false;
 bool reacting = false;
+bool sleeping = false;
 bool eyesClosed = false;
 uint32_t lastBlinkMs = 0;
 uint32_t lastEyeChangeMs = 0;
 uint32_t reactionStartedMs = 0;
+uint32_t lastActivityMs = 0;
 // 起動時にすでに指が触れていても、一度離してから反応する。
 bool stableTouch = true;
 bool candidateTouch = true;
@@ -95,9 +99,9 @@ bool initializeBase() {
   return true;
 }
 
-void setLed(uint8_t green, uint8_t blue) {
+void setLed(uint8_t red, uint8_t green, uint8_t blue) {
   for (uint8_t index = 0; index < kLedCount; ++index) {
-    base.setLedColor(index, uint8_t(0), green, blue);
+    base.setLedColor(index, red, green, blue);
   }
   base.refreshLeds();
 }
@@ -123,6 +127,16 @@ void drawMonkeyHead() {
   M5.Display.endWrite();
 }
 
+// 右上の黒い背景に、寝息の「Z」を描く。
+void drawZ(int x, int y, int size) {
+  M5.Display.fillRect(x, y, size, 3, TFT_WHITE);
+  M5.Display.fillRect(x, y + size - 3, size, 3, TFT_WHITE);
+  for (int i = 0; i < size; ++i) {
+    M5.Display.fillRect(x + size - 1 - i, y + i, i == size - 1 ? 1 : 2, 1,
+                        TFT_WHITE);
+  }
+}
+
 // 目と口の範囲だけを肌の色で塗り直し、画面全体のちらつきを避ける。
 void drawFace(Face face) {
   M5.Display.startWrite();
@@ -133,6 +147,12 @@ void drawFace(Face face) {
       M5.Display.fillCircle(eyeX + 4, kEyeY - 4, 3, TFT_WHITE);
     } else if (face == Face::EyesClosed) {
       M5.Display.fillRect(eyeX - 13, kEyeY - 2, 26, 4, kLineColor);
+    } else if (face == Face::Surprise) {
+      M5.Display.fillCircle(eyeX, kEyeY, 18, kLineColor);
+      M5.Display.fillCircle(eyeX, kEyeY, 16, TFT_WHITE);
+      M5.Display.fillCircle(eyeX, kEyeY, 6, kLineColor);
+    } else if (face == Face::Sleep) {
+      M5.Display.fillArc(eyeX, kEyeY - 6, 13, 18, 20, 160, kLineColor);
     } else {
       // 角度は右が0度で時計回り。上半分の弧で、笑った目にする。
       M5.Display.fillArc(eyeX, kEyeY + 6, 13, 18, 200, 340, kLineColor);
@@ -142,6 +162,10 @@ void drawFace(Face face) {
   if (face == Face::Smile) {
     M5.Display.fillArc(kMouthX, kMouthY, 0, 34, 0, 180, kMouthColor);
     M5.Display.fillEllipse(kMouthX, kMouthY + 23, 16, 8, kTongueColor);
+  } else if (face == Face::Surprise) {
+    M5.Display.fillEllipse(kMouthX, kMouthY + 16, 13, 17, kMouthColor);
+  } else if (face == Face::Sleep) {
+    M5.Display.fillEllipse(kMouthX, kMouthY + 14, 8, 5, kMouthColor);
   } else {
     M5.Display.fillArc(kMouthX, kMouthY - 22, 38, 42, 35, 145, kLineColor);
   }
@@ -152,24 +176,47 @@ void enterIdle(uint32_t nowMs) {
   reacting = false;
   eyesClosed = false;
   lastEyeChangeMs = nowMs;
+  lastActivityMs = nowMs;
   ledOn = true;
   lastBlinkMs = nowMs;
   drawFace(Face::Idle);
-  setLed(0, kLedIntensity);
+  setLed(0, 0, kLedIntensity);
 }
 
+void enterSleep() {
+  sleeping = true;
+  drawFace(Face::Sleep);
+  drawZ(268, 44, 14);
+  drawZ(290, 16, 20);
+  setLed(0, 0, kSleepLedIntensity);
+}
+
+// 起きているときは笑い、寝ているときは驚いて起きる。
 void startReaction(uint32_t nowMs) {
   reacting = true;
   reactionStartedMs = nowMs;
-  drawFace(Face::Smile);
-  setLed(kLedIntensity, 0);
+  if (sleeping) {
+    sleeping = false;
+    M5.Display.fillRect(266, 14, 46, 46, TFT_BLACK);  // 「Z」を消す
+    drawFace(Face::Surprise);
+    setLed(kLedIntensity, kLedIntensity, 0);
+  } else {
+    drawFace(Face::Smile);
+    setLed(0, kLedIntensity, 0);
+  }
 }
 
 void updateIdle(uint32_t nowMs) {
+  if (stableTouch) {
+    lastActivityMs = nowMs;  // 触れられている間は眠らない。
+  } else if (nowMs - lastActivityMs >= kSleepAfterMs) {
+    enterSleep();
+    return;
+  }
   if (nowMs - lastBlinkMs >= kBlinkIntervalMs) {
     lastBlinkMs = nowMs;
     ledOn = !ledOn;
-    setLed(0, ledOn ? kLedIntensity : 0);
+    setLed(0, 0, ledOn ? kLedIntensity : 0);
   }
   if (nowMs - lastEyeChangeMs >= (eyesClosed ? kEyesClosedMs : kEyesOpenMs)) {
     lastEyeChangeMs = nowMs;
@@ -214,7 +261,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.4");
+  M5.Display.println(" Minimal offline v0.5");
 
   baseReady = initializeBase();
   if (!baseReady) {
@@ -243,7 +290,7 @@ void loop() {
       }
     } else if (pressed) {
       startReaction(nowMs);
-    } else {
+    } else if (!sleeping) {
       updateIdle(nowMs);
     }
   }
