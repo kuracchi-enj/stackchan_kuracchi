@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace hardware_stub {
 inline uint32_t clockMs = 0;
@@ -91,3 +92,33 @@ struct SerialStub {
 
 inline M5Stub M5;
 inline SerialStub Serial;
+
+// 首への命令を記録する。範囲外への命令はテスト側で調べる。
+namespace hardware_stub {
+struct NeckCommand {
+  uint32_t atMs;
+  int angle;
+};
+inline std::vector<NeckCommand> neckCommands;
+inline int neckInitCount = 0;
+inline int neckReleaseCount = 0;
+}
+
+struct MotionStub {
+  void movePitch(int angle, int) {
+    hardware_stub::neckCommands.push_back({millis(), angle});
+  }
+  void setTorqueEnabled(bool enabled) {
+    if (!enabled) ++hardware_stub::neckReleaseCount;
+  }
+};
+
+namespace m5 {
+class M5StackChan_Class {
+ public:
+  MotionStub Motion;
+
+ protected:
+  void servo_init() { ++hardware_stub::neckInitCount; }
+};
+}  // namespace m5

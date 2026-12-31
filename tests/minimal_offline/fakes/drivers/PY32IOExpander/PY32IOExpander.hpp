@@ -8,6 +8,7 @@
 namespace hardware_stub {
 inline bool readSucceeds = true;
 inline uint8_t gpioOutputLow = 0;
+inline bool gpioWritesApply = true;
 inline std::array<uint8_t, 3> ledColor{};
 }
 
@@ -17,7 +18,15 @@ class PY32IOExpander_Class {
   enum gpio_pull_t { pull_none = 0, pull_up = 1, pull_down = 2 };
 
   bool begin() { return true; }
-  bool digitalWrite(uint8_t, bool) { return true; }
+  bool digitalWrite(uint8_t pin, bool high) {
+    if (hardware_stub::gpioWritesApply) {
+      const uint8_t mask = uint8_t(1U << pin);
+      hardware_stub::gpioOutputLow = uint8_t(
+          high ? hardware_stub::gpioOutputLow | mask
+               : hardware_stub::gpioOutputLow & ~mask);
+    }
+    return true;
+  }
   bool setPullMode(uint8_t, gpio_pull_t) { return true; }
   bool setDirection(uint8_t, bool) { return true; }
 
