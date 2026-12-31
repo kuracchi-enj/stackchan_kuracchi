@@ -1,15 +1,16 @@
 # StackChanカスタマイズ
 
-届いたStackChanを、Arduino/C++、PicoRuby、AWSとのMQTT連携の順にカスタマイズするプロジェクト。
+届いたStackChanを、Arduino/C++での反応づくり、AWSとのMQTT連携の順にカスタマイズするプロジェクト。
 
 ハードウェア初心者でも、一つずつ動作を確かめながら進められる構成にする。
 
 ## 最初に読むもの
 
-- [カスタマイズ計画・初版](docs/superpowers/plans/2026-10-31-stackchan-customization.md)：全体像、作業手順、完了条件、復旧、安全対策。
-- [調査メモ](docs/research/2026-10-31-stackchan-feasibility.md)：公式資料、PicoRuby移植の対応状況、確認できていない点。
+- [カスタマイズ計画](docs/superpowers/plans/2026-10-31-stackchan-customization.md)：全体像、作業手順、完了条件、復旧、安全対策。
+- [調査メモ](docs/research/2026-10-31-stackchan-feasibility.md)：公式資料と、確認できていない点。計画当初に検討したPicoRubyの調査も含む。
 - [v0.0.1の作業まとめ](docs/releases/v0.0.1.md)：自作の最小プログラムをK151へ書き込み、初回動作を確認するまでの記録。
 - [上部タッチで点滅色を切り替える](docs/touch-led.md)：青と緑を切り替える操作と検証記録。
+- [タッチで笑顔になる](docs/face-expression.md)：待機顔・まばたき・笑顔の仕様と検証記録。
 - [最初の書き込み手順](docs/first-flash.md)：画面とLEDだけの最小プログラムを試す手順。
 - [開発環境](docs/toolchain.md)：このプロジェクト内だけに用意するビルド環境。
 - [実機の初期状態](docs/device-baseline.md)と[復旧手順](docs/recovery.md)：書き込み前の確認事項。
@@ -20,12 +21,11 @@
 | --- | --- | --- |
 | 準備 | 機種確認と、元のファームウェアに戻す手順 | 公式資料、esptool、M5Burner（利用可能な場合） |
 | 1 | タッチで表情・LED・首の動きが変わる | Arduino IDE、C++、M5StackChan |
-| 2 | 同じ動作をPicoRubyで作る | stackchan-picoruby、R2P2-ESP32 |
-| 3 | タッチからAWS上のMCPツールを呼び、結果を表情で示す | MQTT、AWS IoT Core、Lambda、MCPクライアント |
+| 2 | タッチからAWS上のMCPツールを呼び、結果を表情で示す | MQTT、AWS IoT Core、Lambda、MCPクライアント |
 
 対象はM5Stack製のStackChan完成品。2026-11-08にユーザーが実物の型番K151を確認した。
 
-PicoRuby移植版のREADMEでは、Wi-Fi・HTTP・MQTTは未接続とされている。段階3には通信機能の検証と、必要ならCによる通信部分の追加を含める。PicoRuby対応が、そのままAWS接続までの対応を意味するわけではない。
+2026-12-31、PicoRubyでの実装は行わず、本体側はArduino/C++で通す方針に変更した。
 
 ## 現在の状態
 

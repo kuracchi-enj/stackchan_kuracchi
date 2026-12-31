@@ -4,7 +4,7 @@ set -eu
 STACKCHAN_PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$STACKCHAN_PROJECT_ROOT/build/host-tests"
 
-for test_name in initialization_test touch_led_test; do
+for test_name in initialization_test reaction_test; do
   c++ -std=c++17 -Wall -Wextra -Werror \
     -I "$STACKCHAN_PROJECT_ROOT/tests/minimal_offline/fakes" \
     "$STACKCHAN_PROJECT_ROOT/tests/minimal_offline/$test_name.cpp" \
