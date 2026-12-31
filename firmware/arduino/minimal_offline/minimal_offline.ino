@@ -1,16 +1,22 @@
 #include <M5StackChan.h>
+#include <Preferences.h>
+#include <algorithm>
+#include <drivers/FTServo_Arduino/src/SCSCL.h>
 #include <drivers/PY32IOExpander/PY32IOExpander.hpp>
 #include <drivers/Si12T/Si12T.h>
 
 // 対象はM5Stack製StackChan完成品。実機の型番確認後に書き込む。
-// M5StackChan.begin()はサーボ電源も有効にするため、ここでは使わない。
-// Wi-Fi、BLE、マイク、カメラ、音声再生、サーボ位置制御は起動しない。
+// M5StackChan.begin()は使わない機能も起動するため、必要な初期化だけを行う。
+// Wi-Fi、BLE、マイク、カメラ、音声再生は起動しない。
 static_assert(PY32IOEXPANDER_STATUS_API,
               "Use M5StackChan 1.1.1 and M5Unified 0.2.21 or newer.");
 
 namespace {
 constexpr uint8_t kServoPowerPin = 0;
 constexpr uint8_t kGpioOutputLowRegister = 0x05;
+constexpr uint8_t kGpioInputLowRegister = 0x07;
+constexpr uint8_t kGpioDriveLowRegister = 0x13;
+constexpr uint32_t kServoReplyTimeoutMs = 1500;
 constexpr uint8_t kLedOutputPin = 13;
 constexpr uint8_t kLedCount = 12;
 constexpr uint8_t kLedIntensity = 16;
@@ -19,7 +25,6 @@ constexpr uint8_t kHeadTouchMask = 0x3F;  // 上部3区画の接触レベルを�
 constexpr uint32_t kBlinkIntervalMs = 500;
 constexpr uint32_t kTouchDebounceMs = 40;
 constexpr uint32_t kBaseInitTimeoutMs = 1500;
-constexpr uint32_t kReactionMs = 1000;
 constexpr uint32_t kEyesOpenMs = 4000;
 constexpr uint32_t kEyesClosedMs = 150;
 constexpr uint32_t kSleepAfterMs = 30000;
@@ -38,13 +43,54 @@ constexpr uint16_t kLineColor = 0x3103;    // こげ茶の目・鼻・口
 constexpr uint16_t kMouthColor = 0x9145;   // 開いた口
 constexpr uint16_t kTongueColor = 0xF3AE;  // 舌
 
+// 首の上下の角度。単位は0.1度で、0が正面、プラスが上向き。
+// 公式の推奨範囲は50〜850。端で無理な力がかからないよう、さらに狭める。
+constexpr int kNeckMin = 70;
+constexpr int kNeckMax = 260;
+constexpr int kNeckRest = 150;
+constexpr int kNeckDown = 80;
+constexpr int kNeckUp = 240;
+constexpr uint32_t kNeckReleaseMs = 2500;
+
 enum class Face { Idle, EyesClosed, Smile, Sleep, Surprise };
 
 m5::PY32IOExpander_Class base;
 Si12T headTouch(SI12T_Type_Low, SI12T_Sensitivity_Level_3);
+
+// servo_init()は公開されていないため、継承して首の初期化だけを呼ぶ。
+struct NeckDriver : m5::M5StackChan_Class {
+  using m5::M5StackChan_Class::servo_init;
+};
+NeckDriver neck;
+bool neckReady = false;
+bool neckMoved = false;
+bool neckHolding = false;
+uint32_t neckCommandMs = 0;
+
+// 反応は2段階で進む。secondMsで2段階目、endMsで待機に戻る。
+struct ReactionStep {
+  Face face;
+  int neckAngle;
+  int neckSpeed;
+};
+struct Reaction {
+  uint8_t red, green, blue;
+  ReactionStep first;
+  uint32_t secondMs;
+  ReactionStep second;
+  uint32_t endMs;
+};
+constexpr Reaction kSmile{0, kLedIntensity, 0,
+                          {Face::Smile, kNeckDown, 500}, 350,
+                          {Face::Smile, kNeckRest, 400}, 1000};
+constexpr Reaction kSurprise{kLedIntensity, kLedIntensity, 0,
+                             {Face::Surprise, kNeckUp, 600}, 600,
+                             {Face::Surprise, kNeckRest, 300}, 1000};
+
 bool baseReady = false;
 bool ledOn = false;
-bool reacting = false;
+const Reaction* reaction = nullptr;  // 待機中はnullptr。
+bool secondStepDone = false;
 bool sleeping = false;
 bool eyesClosed = false;
 uint32_t lastBlinkMs = 0;
@@ -97,6 +143,87 @@ bool initializeBase() {
   }
   base.refreshLeds();
   return true;
+}
+
+void powerOffNeck() {
+  base.digitalWrite(kServoPowerPin, false);
+  base.setPullMode(kServoPowerPin, m5::PY32IOExpander_Class::pull_down);
+}
+
+// 2つのサーボが位置を返すまで待つ。読み取るだけで、動かす命令は送らない。
+bool waitForServos() {
+  SCSCL bus;
+  if (!bus.begin(UART_NUM_1, 1000000, 6, 7)) {
+    return false;
+  }
+  const uint32_t startedMs = millis();
+  int yaw = -1;
+  int pitch = -1;
+  bool replied = false;
+  while (!replied && millis() - startedMs < kServoReplyTimeoutMs) {
+    delay(50);
+    yaw = bus.ReadPos(1);
+    pitch = bus.ReadPos(2);
+    replied = yaw >= 0 && yaw <= 1000 && pitch >= 0 && pitch <= 1000;
+  }
+  bus.end();  // servo_init()が同じ通信路を開き直す。
+
+  // 動かないときに原因を絞るための記録。
+  uint8_t drive = 0;
+  uint8_t level = 0;
+  const bool pinRead =
+      base.readRegister(kGpioDriveLowRegister, &drive, sizeof(drive)) &&
+      base.readRegister(kGpioInputLowRegister, &level, sizeof(level));
+  Serial.printf("[neck] pin_read=%d open_drain=%d level=%d yaw=%d pitch=%d\n",
+                pinRead, (drive >> kServoPowerPin) & 1,
+                (level >> kServoPowerPin) & 1, yaw, pitch);
+  return replied;
+}
+
+// サーボ電源を入れる。首はまだ動かさない。失敗したら電源を切り、顔だけで動く。
+bool initializeNeck() {
+  // 校正値がないとBSPが既定値を本体へ保存してしまうため、先に確かめる。
+  Preferences settings;
+  if (!settings.begin("servo", true)) {
+    return false;
+  }
+  const int32_t yawZero = settings.getInt("zero_pos_1", -1);
+  const int32_t pitchZero = settings.getInt("zero_pos_2", -1);
+  settings.end();
+  if (yawZero < 0 || yawZero > 1000 || pitchZero < 0 || pitchZero > 1000) {
+    return false;
+  }
+
+  uint8_t gpioOutputs = 0;
+  // 公式BSPと同じく引き上げる。引き下げたままでは電源が入らないことがある。
+  if (!base.digitalWrite(kServoPowerPin, true) ||
+      !base.setPullMode(kServoPowerPin, m5::PY32IOExpander_Class::pull_up) ||
+      !base.readRegister(kGpioOutputLowRegister, &gpioOutputs,
+                         sizeof(gpioOutputs)) ||
+      (gpioOutputs & (1U << kServoPowerPin)) == 0 || !waitForServos()) {
+    powerOffNeck();
+    return false;
+  }
+  neck.servo_init();
+  return true;
+}
+
+void moveNeck(uint32_t nowMs, int angle, int speed) {
+  if (!neckReady) {
+    return;
+  }
+  neck.Motion.movePitch(std::min(std::max(angle, kNeckMin), kNeckMax), speed);
+  neckMoved = true;
+  neckHolding = true;
+  neckCommandMs = nowMs;
+}
+
+// 引っ掛かって目標に届かないときも力をかけ続けないよう、時間で脱力する。
+void releaseNeck(uint32_t nowMs) {
+  if (neckHolding && nowMs - neckCommandMs >= kNeckReleaseMs) {
+    neckHolding = false;
+    neck.Motion.setTorqueEnabled(false);
+  }
 }
 
 void setLed(uint8_t red, uint8_t green, uint8_t blue) {
@@ -173,7 +300,7 @@ void drawFace(Face face) {
 }
 
 void enterIdle(uint32_t nowMs) {
-  reacting = false;
+  reaction = nullptr;
   eyesClosed = false;
   lastEyeChangeMs = nowMs;
   lastActivityMs = nowMs;
@@ -183,26 +310,42 @@ void enterIdle(uint32_t nowMs) {
   setLed(0, 0, kLedIntensity);
 }
 
-void enterSleep() {
+void enterSleep(uint32_t nowMs) {
   sleeping = true;
   drawFace(Face::Sleep);
   drawZ(268, 44, 14);
   drawZ(290, 16, 20);
   setLed(0, 0, kSleepLedIntensity);
+  // 起動後に一度も触られていなければ、首を動かさない。
+  if (neckMoved) {
+    moveNeck(nowMs, kNeckDown, 150);
+  }
 }
 
-// 起きているときは笑い、寝ているときは驚いて起きる。
-void startReaction(uint32_t nowMs) {
-  reacting = true;
-  reactionStartedMs = nowMs;
+void startReaction(uint32_t nowMs, const Reaction& next) {
   if (sleeping) {
     sleeping = false;
     M5.Display.fillRect(266, 14, 46, 46, TFT_BLACK);  // 「Z」を消す
-    drawFace(Face::Surprise);
-    setLed(kLedIntensity, kLedIntensity, 0);
-  } else {
-    drawFace(Face::Smile);
-    setLed(0, kLedIntensity, 0);
+  }
+  reaction = &next;
+  secondStepDone = false;
+  reactionStartedMs = nowMs;
+  drawFace(next.first.face);
+  setLed(next.red, next.green, next.blue);
+  moveNeck(nowMs, next.first.neckAngle, next.first.neckSpeed);
+}
+
+void updateReaction(uint32_t nowMs) {
+  const uint32_t elapsedMs = nowMs - reactionStartedMs;
+  if (!secondStepDone && elapsedMs >= reaction->secondMs) {
+    secondStepDone = true;
+    if (reaction->second.face != reaction->first.face) {
+      drawFace(reaction->second.face);
+    }
+    moveNeck(nowMs, reaction->second.neckAngle, reaction->second.neckSpeed);
+  }
+  if (elapsedMs >= reaction->endMs) {
+    enterIdle(nowMs);
   }
 }
 
@@ -210,7 +353,7 @@ void updateIdle(uint32_t nowMs) {
   if (stableTouch) {
     lastActivityMs = nowMs;  // 触れられている間は眠らない。
   } else if (nowMs - lastActivityMs >= kSleepAfterMs) {
-    enterSleep();
+    enterSleep(nowMs);
     return;
   }
   if (nowMs - lastBlinkMs >= kBlinkIntervalMs) {
@@ -261,7 +404,7 @@ void setup() {
   M5.Display.setTextSize(2);
   M5.Display.setCursor(12, 16);
   M5.Display.println("StackChan");
-  M5.Display.println(" Minimal offline v0.5");
+  M5.Display.println(" Minimal offline v0.6.1");
 
   baseReady = initializeBase();
   if (!baseReady) {
@@ -273,7 +416,9 @@ void setup() {
   }
 
   headTouch.begin();
-  Serial.println("[boot] minimal_offline; servo_power_off_requested");
+  neckReady = initializeNeck();
+  Serial.println(neckReady ? "[boot] minimal_offline; neck_ready"
+                           : "[boot] minimal_offline; neck_disabled");
   drawMonkeyHead();
   enterIdle(millis());
 }
@@ -284,15 +429,15 @@ void loop() {
   if (baseReady) {
     // 反応中も読み取りを続け、触れ続けた指で次の反応が始まるのを防ぐ。
     const bool pressed = headWasPressed(nowMs);
-    if (reacting) {
-      if (nowMs - reactionStartedMs >= kReactionMs) {
-        enterIdle(nowMs);
-      }
+    if (reaction != nullptr) {
+      updateReaction(nowMs);
     } else if (pressed) {
-      startReaction(nowMs);
+      // 起きているときは笑い、寝ているときは驚いて起きる。
+      startReaction(nowMs, sleeping ? kSurprise : kSmile);
     } else if (!sleeping) {
       updateIdle(nowMs);
     }
+    releaseNeck(nowMs);
   }
   delay(10);
 }

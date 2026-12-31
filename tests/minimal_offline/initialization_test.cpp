@@ -17,6 +17,8 @@ int main() {
       {"other HIGH outputs do not change servo LOW", true, 0xFE, true},
   };
 
+  // 書き込んでも値が変わらない故障を含めて試す。
+  hardware_stub::gpioWritesApply = false;
   int failed = 0;
   for (const auto& test : cases) {
     hardware_stub::clockMs = 0;

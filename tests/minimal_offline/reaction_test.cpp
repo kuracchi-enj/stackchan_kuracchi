@@ -77,12 +77,91 @@ bool led(uint8_t green, uint8_t blue, uint8_t red = 0) {
 }
 }  // namespace
 
+std::vector<int> neckAngles() {
+  std::vector<int> angles;
+  for (const auto& command : hardware_stub::neckCommands) {
+    angles.push_back(command.angle);
+  }
+  return angles;
+}
+bool servoPowered() { return hardware_stub::servoPinHigh(); }
+
+// 首の動きを、起動からの流れに沿って調べる。
+void testNeck() {
+  hardware_stub::neckCommands.clear();
+  hardware_stub::neckInitCount = 0;
+  hardware_stub::neckReleaseCount = 0;
+  hardware_stub::touchResult = 0;
+  neckMoved = false;
+  neckHolding = false;
+  sleeping = false;
+
+  hardware_stub::neckCalibrated = false;
+  setup();
+  runFor(100, 0x00);
+  runFor(100, 0x01);
+  expect("without calibration the neck stays off but the face works",
+         !servoPowered() && hardware_stub::neckInitCount == 0 &&
+             neckAngles().empty() && showsSmile());
+  while (reaction != nullptr) loop();
+
+  hardware_stub::neckCalibrated = true;
+  hardware_stub::gpioWritesApply = false;
+  setup();
+  expect("the neck stays off when power cannot be confirmed",
+         !neckReady && hardware_stub::neckInitCount == 0);
+  hardware_stub::gpioWritesApply = true;
+
+  hardware_stub::servosReply = false;
+  hardware_stub::neckInitCount = 0;
+  setup();
+  expect("the neck is powered off when the servos do not reply",
+         !neckReady && !servoPowered() && hardware_stub::neckInitCount == 0);
+  hardware_stub::servosReply = true;
+
+  setup();
+  expect("the neck is powered at boot",
+         servoPowered() && hardware_stub::neckInitCount == 1);
+  runFor(35000, 0x00);
+  expect("booting and falling asleep untouched does not move the neck",
+         showsSleep() && neckAngles().empty());
+
+  runFor(1200, 0x01);
+  expect("the surprise looks up and returns",
+         neckAngles() == std::vector<int>{240, 150});
+  runFor(1000, 0x00);
+  hardware_stub::neckCommands.clear();
+  runFor(1200, 0x01);
+  expect("a smile nods down and returns",
+         neckAngles() == std::vector<int>{80, 150});
+  const auto& nod = hardware_stub::neckCommands;
+  expect("the nod reverses after 350 ms",
+         nod.size() == 2 && nod[1].atMs - nod[0].atMs >= 350 &&
+             nod[1].atMs - nod[0].atMs <= 370);
+  hardware_stub::neckReleaseCount = 0;
+  runFor(1000, 0x00);
+  expect("the neck still holds shortly after moving",
+         hardware_stub::neckReleaseCount == 0);
+  runFor(2000, 0x00);
+  expect("the neck is released once after moving",
+         hardware_stub::neckReleaseCount == 1);
+  hardware_stub::neckCommands.clear();
+  runFor(30000, 0x00);
+  expect("falling asleep after a touch lowers the head",
+         showsSleep() && neckAngles() == std::vector<int>{80});
+  hardware_stub::neckCommands.clear();
+  moveNeck(millis(), -1000, 100);
+  moveNeck(millis(), 1000, 100);
+  expect("neck commands are limited to the safe range",
+         neckAngles() == std::vector<int>{70, 260});
+}
+
 int main() {
   hardware_stub::readSucceeds = false;
   setup();
   runFor(5000, 0x01);
   expect("no face is drawn when base initialization fails",
-         screenIsBlank());
+         screenIsBlank() && !servoPowered() && hardware_stub::neckInitCount == 0);
 
   hardware_stub::readSucceeds = true;
   hardware_stub::touchResult = 0x01;
@@ -133,19 +212,19 @@ int main() {
   // 直前の反応から待機へ戻った時刻を基準に、まばたきの周期を調べる。
   runFor(100, 0x00);
   runFor(100, 0x02);
-  while (reacting) loop();
+  while (reaction != nullptr) loop();
   runFor(3900, 0x00);
   expect("eyes stay open before the blink", showsIdle());
   runFor(150, 0x00);
   expect("eyes close for the blink", showsClosedEyes());
   runFor(60, 0x01);
   expect("a touch during the blink still smiles", showsSmile());
-  while (reacting) loop();
+  while (reaction != nullptr) loop();
   runFor(4300, 0x00);
   expect("eyes open again after the blink", showsIdle());
 
   runFor(100, 0x02);
-  while (reacting) loop();
+  while (reaction != nullptr) loop();
   runFor(29900, 0x00);
   expect("stays awake just before thirty seconds", !showsSleep() && !sleeping);
   runFor(200, 0x00);
@@ -166,8 +245,10 @@ int main() {
   runFor(20000, 0x00);
   runFor(60, 0x01);
   expect("a touch while awake still smiles", showsSmile());
-  while (reacting) loop();
+  while (reaction != nullptr) loop();
   runFor(20000, 0x00);
   expect("a touch restarts the sleep timer", !sleeping);
+
+  testNeck();
   return failures ? 1 : 0;
 }
