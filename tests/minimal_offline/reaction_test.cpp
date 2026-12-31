@@ -156,6 +156,103 @@ void testNeck() {
          neckAngles() == std::vector<int>{70, 260});
 }
 
+void touchScreen(uint32_t duration, int x, int y) {
+  hardware_stub::screenTouched = true;
+  hardware_stub::screenX = x;
+  hardware_stub::screenY = y;
+  runFor(duration, 0x00);
+  hardware_stub::screenTouched = false;
+}
+bool cheeksAreClear() {
+  for (int y = 143; y <= 161; ++y) {
+    for (int x = 84; x <= 112; ++x) {
+      if (!at(x, y, kSkinColor) || !at(320 - x, y, kSkinColor)) return false;
+    }
+  }
+  return true;
+}
+bool showsInhale() {
+  return showsHead() && bothEyes(100, kLineColor) && bothEyes(110, kSkinColor) &&
+         at(160, 173, kMouthColor) && at(160, 188, kSkinColor);
+}
+bool showsSneeze() {
+  return showsHead() && at(133, 100, kLineColor) && at(187, 100, kLineColor) &&
+         at(111, 88, kLineColor) && at(209, 88, kLineColor) &&
+         bothEyes(100, kSkinColor) && at(160, 186, kMouthColor) &&
+         at(123, 176, kSprayColor) && at(197, 176, kSprayColor);
+}
+bool showsShy() {
+  return showsHead() && at(98, 152, kCheekColor) && at(222, 152, kCheekColor) &&
+         bothEyes(91, kLineColor) && at(160, 176, kLineColor) &&
+         at(160, 164, kSkinColor);
+}
+
+// 画面の鼻とほおへのタッチを調べる。
+void testScreenTouch() {
+  hardware_stub::touchResult = 0;
+  sleeping = false;
+  hardware_stub::screenTouched = true;
+  hardware_stub::screenX = 160;
+  hardware_stub::screenY = 137;
+  setup();
+  hardware_stub::neckCommands.clear();
+  runFor(300, 0x00);
+  expect("a finger on the screen at boot does not react",
+         showsIdle() && neckAngles().empty());
+  hardware_stub::screenTouched = false;
+  runFor(200, 0x00);
+
+  touchScreen(100, 160, 137);
+  expect("the nose starts an inhale with white LEDs",
+         showsInhale() && led(16, 16, 16));
+  runFor(700, 0x00);
+  expect("the inhale turns into a sneeze", showsSneeze() && led(16, 16, 16));
+  runFor(800, 0x00);
+  expect("it returns to idle after the sneeze",
+         showsIdle() && cheeksAreClear() && led(0, 16));
+  expect("the sneeze looks up, drops and returns",
+         neckAngles() == std::vector<int>{220, 80, 150});
+
+  for (const int cheekX : {98, 222}) {
+    hardware_stub::neckCommands.clear();
+    touchScreen(100, cheekX, 152);
+    expect("a cheek makes it shy with pink LEDs", showsShy() && led(2, 6, 16));
+    runFor(1800, 0x00);
+    expect("the blush disappears afterwards",
+           showsIdle() && cheeksAreClear() && neckAngles() == std::vector<int>{90, 150});
+  }
+
+  hardware_stub::neckCommands.clear();
+  touchScreen(5000, 160, 137);
+  expect("holding the nose sneezes only once",
+         reaction == nullptr && neckAngles() == std::vector<int>{220, 80, 150});
+  runFor(100, 0x00);
+  hardware_stub::neckCommands.clear();
+  for (const auto& spot : {std::array<int, 2>{160, 40}, {122, 100}, {160, 190}, {5, 5}}) {
+    touchScreen(100, spot[0], spot[1]);
+    runFor(100, 0x00);
+  }
+  expect("touching elsewhere does nothing while awake",
+         reaction == nullptr && neckAngles().empty());
+
+  touchScreen(100, 98, 152);
+  touchScreen(100, 160, 137);
+  runFor(100, 0x00);
+  touchScreen(100, 160, 137);
+  expect("the nose does not interrupt being shy", showsShy());
+  while (reaction != nullptr) loop();
+  touchScreen(40000, 5, 5);
+  expect("it does not fall asleep while the screen is touched", !sleeping);
+
+  for (const int x : {160, 98, 5}) {
+    runFor(31000, 0x00);
+    const bool slept = showsSleep();
+    touchScreen(100, x, x == 160 ? 137 : 152);
+    expect("any screen touch surprises it awake", slept && showsSurprise());
+    while (reaction != nullptr) loop();
+  }
+}
+
 int main() {
   hardware_stub::readSucceeds = false;
   setup();
@@ -250,5 +347,6 @@ int main() {
   expect("a touch restarts the sleep timer", !sleeping);
 
   testNeck();
+  testScreenTouch();
   return failures ? 1 : 0;
 }

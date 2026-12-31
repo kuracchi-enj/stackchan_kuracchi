@@ -72,6 +72,31 @@ struct DisplayStub {
   }
 };
 
+namespace hardware_stub {
+inline bool screenTouched = false;
+inline int screenX = 0;
+inline int screenY = 0;
+}
+
+// M5.update()のたびに、触れた瞬間か触れ続けているかを決める。
+struct TouchStub {
+  struct Detail {
+    int x, y;
+    bool began;
+    bool wasPressed() const { return began; }
+  };
+  bool touching = false;
+  bool began = false;
+  void update() {
+    began = hardware_stub::screenTouched && !touching;
+    touching = hardware_stub::screenTouched;
+  }
+  int getCount() const { return touching ? 1 : 0; }
+  Detail getDetail() const {
+    return {hardware_stub::screenX, hardware_stub::screenY, began};
+  }
+};
+
 struct M5Stub {
   struct Config {
     bool internal_mic = true;
@@ -80,9 +105,10 @@ struct M5Stub {
     bool internal_rtc = true;
   };
   DisplayStub Display;
+  TouchStub Touch;
   Config config() { return {}; }
   void begin(Config) {}
-  void update() {}
+  void update() { Touch.update(); }
 };
 
 struct SerialStub {
