@@ -97,6 +97,27 @@ struct TouchStub {
   }
 };
 
+namespace hardware_stub {
+struct PlayedSound {
+  uint32_t atMs;
+  const int16_t* samples;
+  std::size_t length;
+};
+inline std::vector<PlayedSound> playedSounds;
+inline bool speakerStarts = true;
+}
+
+struct SpeakerStub {
+  bool isEnabled() const { return true; }
+  bool begin() { return hardware_stub::speakerStarts; }
+  void setVolume(uint8_t) {}
+  bool playRaw(const int16_t* samples, std::size_t length, uint32_t, bool,
+               uint32_t, int, bool) {
+    hardware_stub::playedSounds.push_back({millis(), samples, length});
+    return true;
+  }
+};
+
 struct M5Stub {
   struct Config {
     bool internal_mic = true;
@@ -106,6 +127,7 @@ struct M5Stub {
   };
   DisplayStub Display;
   TouchStub Touch;
+  SpeakerStub Speaker;
   Config config() { return {}; }
   void begin(Config) {}
   void update() { Touch.update(); }
